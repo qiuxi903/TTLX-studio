@@ -1,0 +1,509 @@
+"""WLKS (K_CLIENT.EXE) MySQL practice adapter.
+
+* Reads the current question from the running practice client via Win32
+  rich-text controls (no clicking / no modification of the client).
+* Parses the answer folder, database name and numbered tasks.
+* Talks to the local practice MySQL instance and can run SQL for learning.
+* Applies the worked db_bus guide on explicit confirmation, with file backups
+  and read-back verification.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wt
+import hashlib
+import json
+import os
+import re
+import shutil
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from .winproc import iter_processes
+from .wlks_guide import build_guide
+
+
+class WlksError(RuntimeError):
+    pass
+
+
+# --------------------------------------------------------------------------- Win32 reading
+
+if os.name == "nt":
+    _u = ctypes.WinDLL("user32", use_last_error=True)
+    _u.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+    _u.SendMessageW.restype = ctypes.c_ssize_t
+    _u.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+    _u.GetClassNameW.restype = ctypes.c_int
+    _u.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+    _u.GetWindowTextW.restype = ctypes.c_int
+    _u.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    _u.GetWindowThreadProcessId.restype = wt.DWORD
+    _u.IsWindowVisible.argtypes = [wt.HWND]
+    _u.IsWindowVisible.restype = wt.BOOL
+    _u.EnumWindows.argtypes = [ctypes.c_void_p, wt.LPARAM]
+    _u.EnumChildWindows.argtypes = [wt.HWND, ctypes.c_void_p, wt.LPARAM]
+    _ENUM_PROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+
+
+def find_wlks_process() -> dict[str, Any] | None:
+    for p in iter_processes(["K_CLIENT.EXE"]):
+        return {"pid": int(p.pid), "name": "K_CLIENT.EXE"}
+    return None
+
+
+def _pid_top_windows(pid: int) -> list[int]:
+    out: list[int] = []
+
+    def cb(hwnd: int, _lparam: int) -> bool:
+        p = wt.DWORD()
+        _u.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+        if int(p.value) == pid:
+            out.append(int(hwnd))
+        return True
+
+    _u.EnumWindows(ctypes.cast(_ENUM_PROC(cb), ctypes.c_void_p), 0)
+    return out
+
+
+def _child_windows(hwnd: int) -> list[int]:
+    out: list[int] = []
+
+    def cb(ch: int, _lparam: int) -> bool:
+        out.append(int(ch))
+        return True
+
+    _u.EnumChildWindows(hwnd, ctypes.cast(_ENUM_PROC(cb), ctypes.c_void_p), 0)
+    return out
+
+
+def _class_name(hwnd: int) -> str:
+    buf = ctypes.create_unicode_buffer(256)
+    _u.GetClassNameW(hwnd, buf, 256)
+    return buf.value
+
+
+def _window_title(hwnd: int) -> str:
+    n = 512
+    buf = ctypes.create_unicode_buffer(n + 1)
+    _u.GetWindowTextW(hwnd, buf, n)
+    return buf.value
+
+
+def _control_text(hwnd: int) -> str:
+    try:
+        n = int(_u.SendMessageW(hwnd, 0x000E, 0, 0))  # WM_GETTEXTLENGTH
+        if n <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(n + 2)
+        _u.SendMessageW(hwnd, 0x000D, n + 1, ctypes.cast(buf, ctypes.c_void_p).value)  # WM_GETTEXT
+        return buf.value
+    except Exception:
+        return ""
+
+
+def read_current_text() -> dict[str, Any]:
+    """Return the visible/current question text from K_CLIENT.EXE without clicking."""
+    proc = find_wlks_process()
+    if not proc:
+        raise WlksError("未检测到 C:\\WLKS\\K_CLIENT.EXE 练习程序，请先打开它并进入 MySQL 题目")
+    if os.name != "nt":
+        raise WlksError("WLKS 读取仅支持 Windows")
+    candidates: list[dict[str, Any]] = []
+    for top in _pid_top_windows(int(proc["pid"])):
+        top_title = _window_title(top)
+        top_visible = bool(_u.IsWindowVisible(top))
+        for ch in _child_windows(top):
+            cls = _class_name(ch)
+            if cls not in {"RichTextWndClass", "ThunderRT6TextBox", "Edit", "Static"}:
+                continue
+            txt = _control_text(ch)
+            if len(txt) < 80:
+                continue
+            # Scoring / checking result windows also mention MySQL and database
+            # names; never treat their output as the question text.
+            if "【√】" in txt or "【×】" in txt or ("得分" in txt and "答题说明" not in txt):
+                continue
+            if not any(k in txt for k in ("答题说明", "MySQL", "答题", "试题", "数据库")):
+                continue
+            score = len(txt)
+            if "答题说明" in txt:
+                score += 10000
+            if top_title.strip() == "答题":
+                score += 5000
+            if top_visible:
+                score += 2000
+            candidates.append({"score": score, "text": txt, "control_hwnd": ch, "window_hwnd": top, "window_title": top_title, "window_visible": top_visible})
+    if not candidates:
+        raise WlksError("K_CLIENT 正在运行，但没有读取到 MySQL 题目文本（请确认已进入答题界面）")
+    best = max(candidates, key=lambda c: c["score"])
+    return {
+        "pid": int(proc["pid"]),
+        "process": "K_CLIENT.EXE",
+        "window_title": best["window_title"],
+        "window_hwnd": best["window_hwnd"],
+        "control_hwnd": best["control_hwnd"],
+        "window_visible": best["window_visible"],
+        "text": best["text"],
+    }
+
+
+# --------------------------------------------------------------------------- parsing
+
+_TASK_RE = re.compile(r"^\s*(\d+)\s*[、.．]\s*(.+)$")
+
+
+def parse_question(text: str) -> dict[str, Any]:
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    folder_m = re.search(r"答题文件夹为[“\"]([^”\"]+)[”\"]", text)
+    answer_folder = folder_m.group(1) if folder_m else ""
+    db_m = re.search(r"数据库\s*([A-Za-z_][A-Za-z0-9_]*)", text)
+    database = db_m.group(1) if db_m else ""
+    host_m = re.search(r"连接地址为\s*([^\s\n]+)", text)
+    user_m = re.search(r"登录用户名为\s*([^\s\n]+)", text)
+    pwd_empty = bool(re.search(r"密码为空", text))
+    pwd_m = re.search(r"密码为\s*([^\s\n]+)", text)
+    ports_m = re.search(r"端口号为\s*([^\n]+)", text)
+    ports = [int(x) for x in re.findall(r"\d+", ports_m.group(1))] if ports_m else []
+    tasks: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for raw_line in text.split("\n"):
+        m = _TASK_RE.match(raw_line)
+        if m:
+            if current:
+                current["text"] = current["text"].strip()
+                tasks.append(current)
+            current = {"no": int(m.group(1)), "text": m.group(2).strip()}
+        elif current is not None:
+            current["text"] += "\n" + raw_line
+    if current:
+        current["text"] = current["text"].strip()
+        tasks.append(current)
+    title = ""
+    if database == "db_bus":
+        title = "MySQL 实操 · 公交管理系统 db_bus"
+    elif database:
+        title = f"MySQL 实操 · {database}"
+    else:
+        title = "WLKS MySQL 实操题"
+    qid = "wlks-mysql-" + hashlib.sha1(re.sub(r"\s+", "", text).encode("utf-8")).hexdigest()[:12]
+    mysql = {
+        "host": host_m.group(1) if host_m else "localhost",
+        "user": user_m.group(1) if user_m else "root",
+        "password": "" if pwd_empty else (pwd_m.group(1) if pwd_m else ""),
+        "ports": ports or [6033, 3306],
+    }
+    return {
+        "id": qid,
+        "kind": "mysql_practical",
+        "type_label": "MySQL 实操",
+        "title": title,
+        "stem": text,
+        "tasks": tasks,
+        "answer_folder": answer_folder,
+        "database": database,
+        "mysql": mysql,
+        "answer": "",
+        "options": [],
+        "explanation": "",
+        "mnemonic": "",
+        "sources": ["WLKS · K_CLIENT"],
+        "source_ids": ["WLKS"],
+        "tags": ["MySQL", "实操"],
+    }
+
+
+def read_and_collect(store: Any) -> dict[str, Any]:
+    raw = read_current_text()
+    parsed = parse_question(raw["text"])
+    tasks = parsed.get("tasks") or []
+    if not (1 <= len(tasks) <= 30) or (not parsed.get("answer_folder") and not parsed.get("database")):
+        raise WlksError("读取到的文本不像 MySQL 实操题目（可能是评分或检测结果窗口），未收集。请回到答题界面后重试")
+    parsed["collected_at"] = datetime.now().isoformat(timespec="seconds")
+    parsed["source_window"] = raw.get("window_title") or "答题"
+    parsed["guide_available"] = build_guide(parsed) is not None
+    store.upsert(parsed)
+    return parsed
+
+
+# --------------------------------------------------------------------------- MySQL helpers
+
+def _mysql_settings(config: Any, record: dict[str, Any] | None = None) -> dict[str, Any]:
+    cfg = dict(config.data.get("mysql") or {}) if hasattr(config, "data") else dict(config or {})
+    rec = (record or {}).get("mysql") or {}
+    host = str(rec.get("host") or cfg.get("host") or "127.0.0.1")
+    if host.casefold() == "localhost":
+        host = "127.0.0.1"
+    user = str(rec.get("user") or cfg.get("user") or "root")
+    password = rec.get("password") if rec.get("password") is not None else cfg.get("password", "")
+    ports = []
+    for p in list(rec.get("ports") or []) + [cfg.get("port"), cfg.get("fallback_port"), 6033, 3306]:
+        try:
+            pi = int(p)
+        except Exception:
+            continue
+        if pi not in ports:
+            ports.append(pi)
+    database = str((record or {}).get("database") or cfg.get("database") or "db_bus")
+    return {"host": host, "user": user, "password": str(password or ""), "ports": ports, "database": database}
+
+
+def _connect(config: Any, record: dict[str, Any] | None = None, *, database: str | None = None):
+    try:
+        import pymysql
+        import pymysql.cursors
+    except Exception as exc:  # pragma: no cover
+        raise WlksError(f"内置的 PyMySQL 加载失败，请确认 ttlx_agent\\_vendor 完整：{exc}") from exc
+    st = _mysql_settings(config, record)
+    db = st["database"] if database is None else database
+    errors: list[str] = []
+    for port in st["ports"]:
+        try:
+            conn = pymysql.connect(
+                host=st["host"], port=port, user=st["user"], password=st["password"],
+                database=db or None, charset="utf8mb4", autocommit=True,
+                connect_timeout=2, read_timeout=20, write_timeout=20,
+                cursorclass=pymysql.cursors.Cursor,
+            )
+            return conn, port
+        except Exception as exc:
+            errors.append(f"{st['host']}:{port} → {exc}")
+    raise WlksError("无法连接练习 MySQL：" + "；".join(errors[:3]))
+
+
+def _json_value(v: Any) -> Any:
+    if v is None or isinstance(v, (str, int, float, bool)):
+        return v
+    if isinstance(v, (bytes, bytearray)):
+        return v.decode("utf-8", errors="replace")
+    if isinstance(v, datetime):
+        return v.isoformat(sep=" ")
+    try:
+        return float(v)
+    except Exception:
+        return str(v)
+
+
+def mysql_status(config: Any, record: dict[str, Any] | None = None) -> dict[str, Any]:
+    proc = find_wlks_process()
+    base: dict[str, Any] = {"wlks_running": bool(proc), "pid": proc["pid"] if proc else 0}
+    try:
+        conn, port = _connect(config, record)
+    except Exception as exc:
+        base.update({"connected": False, "error": str(exc)})
+        # The server may be running while the practice database has not been
+        # initialised (or was reset).  Report that distinction clearly.
+        try:
+            conn2, port2 = _connect(config, record, database="")
+            with conn2.cursor() as cur:
+                cur.execute("SHOW DATABASES")
+                dbs = [r[0] for r in cur.fetchall()]
+            conn2.close()
+            st = _mysql_settings(config, record)
+            base.update({
+                "server_online": True,
+                "port": port2,
+                "host": st["host"],
+                "user": st["user"],
+                "database": st["database"],
+                "databases": dbs,
+                "error": f"MySQL 服务器在线（:{port2}），但数据库 {st['database']} 不存在（练习环境尚未初始化或已被重置）",
+            })
+        except Exception:
+            pass
+        return base
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT VERSION()")
+            version = cur.fetchone()[0]
+            cur.execute("SELECT DATABASE()")
+            db = cur.fetchone()[0]
+            cur.execute("SHOW TABLES")
+            tables = [r[0] for r in cur.fetchall()]
+        st = _mysql_settings(config, record)
+        base.update({"connected": True, "server_online": True, "host": st["host"], "port": port, "user": st["user"], "database": db or st["database"], "version": version, "tables": tables})
+    finally:
+        conn.close()
+    return base
+
+
+def run_sql(config: Any, sql: str, record: dict[str, Any] | None = None) -> dict[str, Any]:
+    sql = (sql or "").strip()
+    if not sql:
+        raise WlksError("SQL 为空")
+    conn, port = _connect(config, record)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql)
+            if cur.description:
+                cols = [d[0] for d in cur.description]
+                rows = [[_json_value(v) for v in row] for row in cur.fetchall()]
+                return {"ok": True, "kind": "result", "columns": cols, "rows": rows[:300], "rowcount": len(rows), "truncated": len(rows) > 300, "port": port}
+            return {"ok": True, "kind": "exec", "rowcount": cur.rowcount, "lastrowid": cur.lastrowid, "port": port}
+    except Exception as exc:
+        raise WlksError(f"SQL 执行失败：{exc}") from exc
+    finally:
+        conn.close()
+
+
+def get_schema_text(config: Any, record: dict[str, Any] | None = None) -> str:
+    conn, _port = _connect(config, record)
+    parts: list[str] = []
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SHOW TABLES")
+            tables = [r[0] for r in cur.fetchall()]
+            for t in tables:
+                cur.execute(f"SHOW CREATE TABLE `{t}`")
+                row = cur.fetchone()
+                parts.append(f"-- table {t}\n{row[1] if len(row) > 1 else row[0]};")
+            cur.execute("SHOW FULL TABLES WHERE Table_type='VIEW'")
+            for (v,) in cur.fetchall():
+                cur.execute(f"SHOW CREATE VIEW `{v}`")
+                row = cur.fetchone()
+                parts.append(f"-- view {v}\n{row[1]};")
+    finally:
+        conn.close()
+    return "\n\n".join(parts)
+
+
+# --------------------------------------------------------------------------- guide apply / verify
+
+def _backup_answer_files(record: dict[str, Any], guide: dict[str, Any]) -> list[dict[str, str]]:
+    folder = Path(record.get("answer_folder") or "")
+    if not folder.is_dir():
+        raise WlksError(f"答题文件夹不存在：{folder}")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backups: list[dict[str, str]] = []
+    for step in guide.get("steps") or []:
+        fname = step.get("file")
+        if not fname:
+            continue
+        target = folder / fname
+        if target.is_file():
+            bak = target.with_name(target.name + f".bak-{stamp}")
+            shutil.copy2(target, bak)
+            backups.append({"file": str(target), "backup": str(bak)})
+    return backups
+
+
+def apply_guide(store: Any, config: Any, question_id: str | None, *, confirm: bool = False) -> dict[str, Any]:
+    if not confirm:
+        raise WlksError("写回练习数据库/答题文件前需要明确确认")
+    record = store.get(question_id) if question_id else None
+    if record is None:
+        # fall back to the most recently collected practical question
+        record = next((it for it in store.items if it.get("kind") == "mysql_practical"), None)
+    if not record:
+        raise WlksError("还没有收集到 MySQL 实操题，请先点击「读取当前题目」")
+    guide = build_guide(record)
+    if not guide:
+        raise WlksError("当前题目暂无内置参考解答，请使用 AI 解析或 SQL 编辑器")
+    folder = Path(record.get("answer_folder") or "")
+    if not folder.is_dir():
+        raise WlksError(f"答题文件夹不存在：{folder}")
+    backups = _backup_answer_files(record, guide)
+    results: list[dict[str, Any]] = []
+    conn = None
+    try:
+        conn, _port = _connect(config, record)
+        with conn.cursor() as cur:
+            for step in guide["steps"]:
+                item: dict[str, Any] = {"no": step["no"], "title": step["title"], "ok": False, "sql_count": len(step.get("sql") or []), "file": None}
+                try:
+                    for stmt in step.get("sql") or []:
+                        cur.execute(stmt)
+                    if step.get("file"):
+                        target = folder / step["file"]
+                        target.write_bytes((step.get("content") or "").encode("utf-8"))
+                        item["file"] = str(target)
+                    item["ok"] = True
+                    item["detail"] = "SQL 已执行" + ("，答案文件已写入" if step.get("file") else "")
+                except Exception as exc:
+                    item["detail"] = f"{type(exc).__name__}: {exc}"
+                    results.append(item)
+                    return {"ok": False, "results": results, "failed_step": step["no"], "message": f"第 {step['no']} 步失败：{exc}", "backups": backups}
+                results.append(item)
+    finally:
+        if conn is not None:
+            conn.close()
+    verification = verify_guide(record, config, guide)
+    return {"ok": bool(verification.get("ok")), "results": results, "verification": verification, "backups": backups, "message": "全部步骤已执行，校验通过" if verification.get("ok") else "步骤已执行，但部分校验未通过，请查看校验详情"}
+
+
+def verify_guide(record: dict[str, Any], config: Any, guide: dict[str, Any] | None = None) -> dict[str, Any]:
+    guide = guide or build_guide(record)
+    checks: list[dict[str, Any]] = []
+    folder = Path(record.get("answer_folder") or "")
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        checks.append({"name": name, "ok": bool(ok), "detail": detail})
+
+    try:
+        conn, port = _connect(config, record)
+    except Exception as exc:
+        return {"ok": False, "checks": [{"name": "MySQL 连接", "ok": False, "detail": str(exc)}], "port": None}
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COLUMN_NAME, COLUMN_TYPE, COLUMN_KEY, EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='t_admin' ORDER BY ORDINAL_POSITION")
+            cols = {r[0]: {"type": r[1], "key": r[2], "extra": r[3]} for r in cur.fetchall()}
+            ok_admin = "id" in cols and "auto_increment" in (cols["id"]["extra"] or "").lower() and cols["id"]["key"] == "PRI" and cols.get("username", {}).get("type", "").startswith("varchar(20)") and cols.get("password", {}).get("type", "").startswith("varchar(20)")
+            check("1. t_admin 表结构（id 主键自增 / username、password varchar(20)）", ok_admin, json.dumps(cols, ensure_ascii=False))
+            cur.execute("SELECT id, name, sex, age, salary FROM t_driver WHERE id=10031")
+            row = cur.fetchone()
+            check("2. 司机 10031 李常德 男 34 7200", row is not None and str(row[1]) == "李常德" and str(row[2]) == "男" and int(row[3]) == 34 and float(row[4]) == 7200.0, str(row))
+            cur.execute("SELECT linenum FROM t_bus WHERE id=10019")
+            row = cur.fetchone()
+            check("3. 公交 10019 线路号 572", row is not None and str(row[0]) == "572", str(row))
+            cur.execute("SELECT COUNT(*) FROM t_attendance WHERE id=10012")
+            row = cur.fetchone()
+            check("4. 发车记录 10012 已删除", row is not None and int(row[0]) == 0, str(row))
+            cur.execute("SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='v_attendance'")
+            check("7. 视图 v_attendance 已创建", int(cur.fetchone()[0]) == 1)
+            cur.execute("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME='driver_delete'")
+            check("8. 触发器 driver_delete 已创建", int(cur.fetchone()[0]) == 1)
+            cur.execute("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=DATABASE() AND ROUTINE_NAME='pro_GetDriverName' AND ROUTINE_TYPE='PROCEDURE'")
+            check("9. 存储过程 pro_GetDriverName 已创建", int(cur.fetchone()[0]) == 1)
+            # Query previews
+            try:
+                cur.execute("SELECT linenum AS `线路号码`, COUNT(*) AS `公交数量` FROM t_bus GROUP BY linenum ORDER BY linenum")
+                rows = cur.fetchall()
+                check("5. 各线路公交数量可查询", len(rows) > 0, f"{len(rows)} 行")
+            except Exception as exc:
+                check("5. 各线路公交数量可查询", False, str(exc))
+            try:
+                cur.execute("SELECT b.platenum AS `公交车牌号`, b.linenum AS `线路号码`, d.name AS `司机姓名`, a.starttime AS `发车时间` FROM t_attendance a JOIN t_bus b ON a.b_id=b.id JOIN t_driver d ON a.d_id=d.id WHERE DATE(a.starttime)='2023-08-01'")
+                rows = cur.fetchall()
+                check("6. 2023-08-01 发车信息可查询", len(rows) > 0, f"{len(rows)} 行")
+            except Exception as exc:
+                check("6. 2023-08-01 发车信息可查询", False, str(exc))
+            # Stored procedure smoke test
+            try:
+                cur.execute("SELECT b.platenum FROM t_attendance a JOIN t_bus b ON a.b_id=b.id LIMIT 1")
+                plate_row = cur.fetchone()
+                if plate_row:
+                    cur.execute("CALL pro_GetDriverName(%s, @ttlx_dn)", (plate_row[0],))
+                    cur.execute("SELECT @ttlx_dn")
+                    dn = cur.fetchone()[0]
+                    check("9b. 存储过程调用测试", dn is not None and str(dn) != "", f"车牌 {plate_row[0]} → {dn}")
+                else:
+                    check("9b. 存储过程调用测试", False, "没有可测试的发车数据")
+            except Exception as exc:
+                check("9b. 存储过程调用测试", False, str(exc))
+    finally:
+        conn.close()
+    for step in guide.get("steps") or []:
+        fname = step.get("file")
+        if not fname:
+            continue
+        target = folder / fname
+        try:
+            actual = target.read_text(encoding="utf-8-sig")
+            ok = actual.replace("\r\n", "\n").strip() == (step.get("content") or "").replace("\r\n", "\n").strip() and "【？】" not in actual
+            check(f"{step['no']}. 答案文件 {fname}", ok, "已写入且无占位符" if ok else "内容不一致或仍含占位符")
+        except Exception as exc:
+            check(f"{step['no']}. 答案文件 {fname}", False, str(exc))
+    return {"ok": all(c["ok"] for c in checks), "checks": checks, "port": port}

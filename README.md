@@ -1,0 +1,234 @@
+# TTLX Studio
+
+TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui / eframe）负责原生界面，Python 负责题库、AI 解题与客户端自动化**。它把「扫描题目 → 本地题库 / AI 补漏 → 写入练习客户端 → 落盘回读校验 → 生成练习报告」串成一条可复现的流程，并提供 MySQL 实操、题库管理、配置编解码等工具。
+
+> **仅用于练习 / 模拟模式与错题复盘。** 请遵守所在学校、考场和平台规则，不要将本工具用于真实计分考试或任何违约、违法场景。本项目与考试客户端、学校及考试机构没有关联。
+
+## 当前版本
+
+- **v1.0.0** · 首个公开开源版本
+- 发行说明：[docs/release-notes-v1.0.0.md](docs/release-notes-v1.0.0.md)
+- 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
+
+### 从空白数据开始
+
+仓库和发行包**不包含任何题库、AI 缓存、运行历史、截图或 API Key**。首次启动时会自动创建空题库和空白设置：
+
+- 不配置 AI Key 也可以启动、查看界面和使用本机工具；但空题库不会凭空给出答案。
+- 配置任意 OpenAI 兼容接口后，AI 解出的单选题会自动保存到本地题库，之后即使不联网或使用「仅本地题库」也能复用。
+- 如果你还保留旧版 PowerShell 助手的历史练习目录，可以显式设置 `TTLX_LEGACY_DIR` 后用可选的 `bank --rebuild` 导入；没有设置时不会自动扫描相邻目录，也不会导入任何旧题。
+
+## 功能
+
+| 模块 | 说明 |
+| --- | --- |
+| 原生桌面端 | Rust `egui / eframe` 亮色 UI，六个页面：总览、智能答题、MySQL 实操、题库、工具箱、设置 |
+| 统一题库 | 按题目（而非试卷）组织；单选题按题干 + 正确选项合并来源，保留同一题干的不同选项变体；同时支持 MySQL 实操题 |
+| AI 解题 | OpenAI 兼容接口（DeepSeek、OpenAI、Ollama、vLLM 等）；结构化答案、解析、速记；缓存、重试与致命错误熔断 |
+| 自动入库 | 每道 AI 成功解出的新选择题立即写入 `data/questions.json`；删除缓存、重启、重建题库后仍可离线复用；选项乱序时按正确选项文本重新映射字母 |
+| 客户端自动化 | Win32 原生快速读取题干与选项；UIA 作为后备；扫描只点击一次题号 1，其余用 F2 翻题；作答每题只点击一次选项 |
+| 落盘校验 | 调用客户端自带的 `TTLX.Model.dll` 解码 gzip + BinaryFormatter 答案文件；支持历史映射与「待确认」状态，不伪报成功 |
+| 安全阀 | 有未解题时一键流程停在作答前；归位失败中止；Edge 保护期间拒绝操作被暂停的客户端 |
+| Edge 练习保护 | 暂停 `TTStuentExam` 练习进程，防止它关闭 Edge；关闭 Edge 或手动结束后恢复进程 |
+| TTLX 配置编解码 | 纯 Python 处理 Base64 → gzip → .NET `BinaryFormatter(List<string>)`；自动备份、回读校验，未修改时字节级一致 |
+| MySQL 实操 · WLKS | 只读读取 `K_CLIENT.EXE` 题干；解析数据库 / 端口 / 任务；内置 db_bus 九步参考解答；可二次确认后应用并校验；SQL 练习台 |
+
+## 下载与运行
+
+从 [Releases](https://github.com/qiuxi903/TTLX-studio/releases) 下载 Windows 版本压缩包，解压后保留整个文件夹并运行 `bin\ttlx-studio.exe`。
+
+**运行环境**
+
+| 项目 | 要求 |
+| --- | --- |
+| 系统 | Windows 10 / 11（64 位） |
+| Python | 3.10+，需在 `PATH` 中可找到（`python`） |
+| Python 依赖 | **无需安装**。`comtypes 1.5.1` 与 `PyMySQL 1.2.4` 已随项目内置在 `ttlx_agent\_vendor\`，并保留各自许可证 |
+| 练习客户端 | 可选。自动读取 / 作答需要已安装并登录对应练习客户端，进入一份可重答的单选题练习卷 |
+| 落盘回读 | 可选。需要系统 32 位 Windows PowerShell 与客户端自带的 `TTLX.Model.dll` |
+| MySQL 实操 | 可选。SQL 练习台 / 一键应用需要本地练习 MySQL 服务；读取题目需要 WLKS 客户端 |
+
+启动后 Rust 前端会自动拉起 Python Agent（JSON Lines 双向通信）。命令行自检：
+
+```powershell
+python -S -m ttlx_agent status    # -S 禁用 site-packages，验证不依赖外部 pip 包
+```
+
+## 首次使用
+
+1. 打开练习客户端并登录，进入一份**可重答的单选练习卷**。
+2. 启动 TTLX Studio，在「总览」确认 Python Agent 在线、客户端已识别。
+3. 进入「设置」，选择服务商或填写 OpenAI 兼容接口地址、模型与自己的 API Key，点击「测试 AI 连接」后保存。Key 只保存在本机 `data/config.json`，界面不会回显，也不会写入日志或报告。
+4. 进入「智能答题」，选择题库优先 / 仅本地 / 仅 AI 模式和题量，点击「一键智能答题」。
+5. 在运行结果中查看逐题解析与落盘校验；报告位于 `runs\<运行编号>\report.md`。
+
+默认流程：
+
+- **题库优先 + AI 补漏**：先查历史题库与 AI 已收录题，未命中再调用 AI。
+- **仅本地题库**：完全离线；题库为空时不会作答，也不会点击客户端。
+- **仅 AI 解题**：跳过本地题库，全部交给模型；成功答案仍会自动收录。
+
+> 首次使用没有题库是正常状态：用 AI 解出的新题会自动积累，之后即可离线复用。
+
+## 数据与隐私
+
+运行时数据都在项目的 `data/` 与 `runs/` 目录，已由 `.gitignore` 排除：
+
+| 路径 | 内容 | 是否入库 |
+| --- | --- | --- |
+| `data/config.json` | 本机设置，包含 API Key（明文 JSON） | 否 |
+| `data/questions.json` | 统一的按题目题库（历史题 + AI 新收录 + 实操题） | 否 |
+| `data/bank.json` | 从旧版助手导入的试卷式题库 | 否 |
+| `data/ai_cache.json` | AI 答案缓存（含题干 / 选项） | 否 |
+| `data/bridge.log` | Rust ↔ Python 桥日志 | 否 |
+| `runs/<run_id>/` | 每次运行的扫描、答案、校验与报告 | 否 |
+
+`data/README.md` 说明了自动创建的文件。**不要提交 `data/` 或 `runs/` 中的任何内容，也不要公开分享 `data/config.json`。**
+
+常用环境变量：
+
+| 变量 | 作用 |
+| --- | --- |
+| `TTLX_HOME` | 覆盖项目根目录（测试 / 便携场景） |
+| `TTLX_DATA_DIR` | 覆盖 `data/` 位置 |
+| `TTLX_LEGACY_DIR` | 旧版 PowerShell 助手目录；只有显式设置后才启用旧题库导入 |
+| `TTLX_AI_API_KEY` / `DEEPSEEK_API_KEY` | 覆盖或提供 AI Key |
+| `TTLX_AI_BASE_URL` / `TTLX_AI_MODEL` | 覆盖接口地址 / 模型 |
+
+启用 AI 时，题干与选项会发送给你配置的 AI 服务；请自行确认该服务的隐私条款。
+
+## 可选：导入旧版题库
+
+TTLX Studio 可以读取旧版 PowerShell 助手生成的历史练习产物（`ttlx-choice-helper\answers\`、`archive\` 等）。这部分**不随本项目分发**，仅用于迁移自己的数据，且必须通过环境变量显式启用；启动和重建题库时都不会自动读取相邻的 `ttlx-choice-helper` 目录：
+
+```powershell
+$env:TTLX_LEGACY_DIR = "D:\path\to\ttlx-choice-helper"
+python -S -m ttlx_agent bank --rebuild
+```
+
+没有旧目录时 `bank --rebuild` 会得到空题库。平时启动不需要该目录。
+
+## 命令行
+
+Python Agent 提供完整 CLI，可无 GUI 使用：
+
+```powershell
+python -S -m ttlx_agent status
+python -S -m ttlx_agent questions
+python -S -m ttlx_agent runs
+python -S -m ttlx_agent config --base-url https://api.deepseek.com/v1 --model deepseek-chat --api-key sk-...
+python -S -m ttlx_agent test-ai
+python -S -m ttlx_agent scan --total 70
+python -S -m ttlx_agent solve --mode bank_first
+python -S -m ttlx_agent answer
+python -S -m ttlx_agent verify
+python -S -m ttlx_agent report
+python -S -m ttlx_agent run --no-answer
+```
+
+工具箱与 MySQL：
+
+```powershell
+python -S -m ttlx_agent edge-guard
+python -S -m ttlx_agent codec-open "C:\path\to\NET\3\Edge"
+python -S -m ttlx_agent codec-encode "C:\path\to\NET\3\Edge.edit.txt"
+python -S -m ttlx_agent wlks-status
+python -S -m ttlx_agent wlks-read
+python -S -m ttlx_agent wlks-guide
+python -S -m ttlx_agent wlks-sql "SELECT * FROM t_bus LIMIT 5"
+python -S -m ttlx_agent wlks-apply --confirm   # 会写数据库与答题文件，需显式确认
+```
+
+## 架构
+
+```text
+┌──────────────────────────────┐         JSON Lines          ┌──────────────────────────────────────┐
+│  Rust 前端 (bin/ttlx-studio) │  stdin:  {"id","cmd","params"} │  Python Agent (ttlx_agent)           │
+│  egui / eframe 0.29          │ ◄──────────────────────────► │                                      │
+│  · 六个页面 / 实时事件       │  stdout: {"type":"event"...}  │  agent.py      工作流状态机           │
+│  · 侧车进程管理 / 自动重连   │          {"type":"response"} │  bridge.py     JSONL 协议             │
+└──────────────────────────────┘                              │  bank.py       试卷式题库 / 模糊匹配   │
+                                                              │  questions.py  按题目题库 / AI 自动入库│
+                                                              │  ai.py         OpenAI 兼容客户端 / 缓存│
+                                                              │  automation.py UIA + Win32 自动化     │
+                                                              │  saved_answers.py  32 位落盘回读       │
+                                                              │  verifier.py / report.py  校验与报告   │
+                                                              │  edge_guard.py / winproc.py 进程保护   │
+                                                              │  codec.py      TTLX 配置 NRBF 编解码   │
+                                                              │  wlks.py / wlks_guide.py  MySQL 实操   │
+                                                              └──────────────────────────────────────┘
+```
+
+```text
+ttlx-studio/
+├─ bin/ttlx-studio.exe          发行包中的已编译 Rust 前端
+├─ data/                       运行时数据（空白；除 README 外被忽略）
+├─ runs/                       运行产物（自动创建并被忽略）
+├─ docs/release-notes-v1.0.0.md
+├─ rust-ui/                    Rust 前端源码（egui / eframe）
+│  ├─ src/app.rs                页面、事件处理与状态
+│  ├─ src/bridge.rs             拉起 Python 侧车
+│  ├─ src/light_ui*.rs          亮色界面与各页面
+│  └─ .cargo/config.toml        rsproxy 稀疏镜像（国内可选）
+├─ ttlx_agent/                 Python Agent
+│  ├─ agent.py / bridge.py      工作流与 JSONL 协议
+│  ├─ bank.py / questions.py    题库
+│  ├─ ai.py                     模型调用、缓存、重试
+│  ├─ automation.py             Win32 + UI Automation
+│  ├─ saved_answers.py          答案文件回读
+│  ├─ winproc.py / edge_guard.py
+│  ├─ codec.py                  TTLX 配置编解码
+│  ├─ wlks.py / wlks_guide.py   MySQL 实操
+│  ├─ _vendor/                  comtypes / PyMySQL（含许可证）
+│  └─ assets/read_answers32.ps1
+├─ tests/                       自包含 pytest 测试
+├─ pyproject.toml / requirements*.txt
+├─ LICENSE                      MIT
+└─ CHANGELOG.md
+```
+
+## 从源码构建
+
+Python 部分无需编译。Rust 前端需要 Rust 工具链（推荐 stable MSVC + Visual Studio Build Tools / Windows SDK）：
+
+```powershell
+cd rust-ui
+cargo build --release --locked
+```
+
+把生成的 `rust-ui\target\release\ttlx-studio.exe` 复制到项目根的 `bin\ttlx-studio.exe`，再运行该程序即可。`rust-ui\.cargo\config.toml` 配置了 `rsproxy.cn` 镜像；如果你的网络无法访问该镜像，可删除该配置文件或替换为 crates.io。
+
+修改 Python 代码不需要重新编译 Rust；前端每次启动会从项目根加载 `ttlx_agent`。
+
+## 测试
+
+测试全部使用合成夹具或临时目录，不依赖私有题库。仅在需要真实练习 MySQL 服务或客户端 `TTLX.Model.dll` 时自动跳过集成测试。
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+在 Windows / Python 3.14 的开发机上：**60 passed, 3 skipped**。跳过项为真实练习 MySQL 临时库集成测试（本机 MySQL 未运行）与需要真实客户端程序集的落盘回读测试。
+
+## 已知边界
+
+- 仅支持 Windows；客户端自动化依赖已观察到的 WinForms / UIA 控件布局，客户端大改版后可能需要调整 `automation.py`。
+- 自动作答只支持 A–D 单选题；操作题需要自己完成。
+- 客户端截图全黑（`WDA_EXCLUDEFROMCAPTURE`）时仍可依靠 UIA / Win32 文本读取。
+- 点击后无新写入且没有历史映射时只能标为「待确认」，不会伪报验证通过。
+- AI 答案可能出错；AI 来源记录带有 `origin=ai` 标记，解析仅作复习参考。
+- Edge 保护会真正挂起 `TTStuentExam` 进程；正常退出或关闭窗口会恢复。异常强杀后重新启动客户端即可。
+- TTLX 配置编解码只覆盖已验证的 `BinaryFormatter(List<string>)` 布局；修改前会自动生成 `.bak`。
+
+## 参与贡献
+
+欢迎提交 Issue 与 Pull Request。提交前请：
+
+1. 不要附带 `data/`、`runs/`、API Key、日志或其他个人数据；
+2. 运行 Python 测试；
+3. 如果改动了 Rust 界面，说明构建与验证方式。
+
+## 许可证
+
+项目使用 [MIT License](LICENSE)。随项目内置的 `comtypes` 与 `PyMySQL` 遵循各自许可证，见 `ttlx_agent/_vendor/` 中的说明与许可证文件。

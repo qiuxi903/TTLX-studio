@@ -1,0 +1,3 @@
+# Runtime dependencies: none to install.
+# comtypes 1.5.1 and PyMySQL 1.2.4 are bundled in ttlx_agent/_vendor;
+# process inspection and suspend/resume use the Windows API via ctypes.

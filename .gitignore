@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Rust build output
+rust-ui/target/
+
+# Local runtime data — never commit API keys, question banks, caches or runs
+data/*
+!data/README.md
+runs/
+dist/
+*.tmp
+
+# Compiled binary belongs to Release assets, not source history
+bin/*.exe
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

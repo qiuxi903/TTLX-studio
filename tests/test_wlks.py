@@ -1,0 +1,173 @@
+"""WLKS MySQL practice adapter tests (parsing, guide, real MySQL integration on a temp DB)."""
+
+from __future__ import annotations
+
+import os
+import uuid
+from pathlib import Path
+
+import pytest
+
+from ttlx_agent.questions import QuestionStore, flatten_bank
+from ttlx_agent.wlks import WlksError, apply_guide, build_guide, mysql_status, parse_question, read_current_text, run_sql
+from ttlx_agent.wlks_guide import build_guide as guide_from_record
+
+SAMPLE = """<<答题说明>>
+使用下面的答题工具进行试题作答，相关答题文件在“MySQL和PHP答题文件夹”中查找。
+需要保存的文件必须保存在“MySQL和PHP答题文件夹”下，答题文件夹为“C:\\Exam\\00000000\\MYS\\01”。
+MySQL连接地址为localhost
+MySQL登录用户名为root
+MySQL端口号为6033或3306
+MySQL密码为空
+---------------------------------------------------------------------------
+公交管理系统数据库db_bus包含了t_driver司机表、t_bus公交表和t_attendance发车表
+1、创建一个管理员表，名称为”t_admin”,字段如下
+字段名称        类型        长度        需求
+id（管理员编号）        int        10        主键，自动增长
+2、添加一个司机信息，司机编号10031、司机姓名‘李常德’、性别‘男’、年龄34、薪资7200。
+3、修改公交编号为10019的公交，线路编号修改为572。
+4、删除编号为10012的发车记录。
+5、用sql语句查询每个线路号码的公交数量，分别用列名：线路号码，公交数量。
+（注意: 请将该查询语句以tj11.txt为文件名保存在考试文件夹中，否则没有成绩）
+6、用sql语句查询2023年8月1日的发车信息，列名分别为：公交车牌号、线路号码、司机姓名、发车时间
+7、创建视图名称为v_attendance。要求显示发车信息，列名分别为：发车编号、公交车牌号、公交线路号码、司机姓名、发车时间。
+8、在试题文件中已经给出了创建触发器的部分语句的文件trigger.txt，请参考文件trigger.txt的内容根据题干要求作答，删除【？】填空标志后（每一个标识标识代表一个空）补充完整空缺的内容，要求创建一个触发器 driver_delete，该触发器将在从 t_driver 表中删除记录之前自动执行。触发器的功能是记录被删除的司机的 ID 和删除发生的时间戳。被删除的记录信息将被保存在一个名为 t_driver_audit 的表中；创建触发器保存在数据库中。
+9、在试题文件中已经给出了创建存储过程的部分语句的文件procedure.txt，请打开文件procedure.txt根据题干要求作答，删除【？】填空标志后（每一个标识标识代表一个空）补充完整空缺的内容，要求创建一个名称为pro_GetDriverName存储过程，该存储过程接受一个输入参数 in_platenum，类型为 VARCHAR(20)，代表要查询的公交车牌号，能够根据输入的公交车牌号快速检索并输出与该车牌号关联的其中一名司机姓名，即有一个输出参数 driver_name，类型为 VARCHAR(50)，用于输出查询到的司机姓名，创建存储过程保存在数据库中。
+"""
+
+
+def test_parse_wlks_question_text():
+    q = parse_question(SAMPLE)
+    assert q["kind"] == "mysql_practical" and q["database"] == "db_bus"
+    assert q["answer_folder"] == r"C:\Exam\00000000\MYS\01"
+    assert len(q["tasks"]) == 9
+    assert q["tasks"][0]["no"] == 1 and "自动增长" in q["tasks"][0]["text"]
+    assert q["tasks"][7]["no"] == 8 and "driver_delete" in q["tasks"][7]["text"]
+    assert q["tasks"][8]["no"] == 9 and "pro_GetDriverName" in q["tasks"][8]["text"]
+    assert q["mysql"]["ports"] == [6033, 3306] and q["mysql"]["password"] == ""
+    assert q["id"].startswith("wlks-mysql-")
+
+
+def test_guide_steps_are_complete():
+    q = parse_question(SAMPLE)
+    g = build_guide(q)
+    assert g and len(g["steps"]) == 9
+    steps = {s["no"]: s for s in g["steps"]}
+    assert steps[1]["sql"][0].startswith("CREATE TABLE IF NOT EXISTS t_admin") and "AUTO_INCREMENT" in steps[1]["sql"][0]
+    assert "ALTER TABLE t_admin" in steps[1]["sql"][1]
+    assert "ON DUPLICATE KEY UPDATE" in steps[2]["sql"][0]
+    assert steps[5]["file"] == "tj11.txt" and "GROUP BY linenum" in steps[5]["content"]
+    assert steps[6]["file"] == "tj12.txt" and "2023-08-01" in steps[6]["content"] and "公交车牌号" in steps[6]["content"]
+    assert "CREATE OR REPLACE VIEW v_attendance" in steps[7]["sql"][0]
+    assert steps[8]["file"] == "trigger.txt" and "OLD.id" in steps[8]["content"] and "NOW()" in steps[8]["content"] and "【？】" not in steps[8]["content"]
+    assert "BEFORE DELETE ON t_driver" in steps[8]["sql"][2]
+    assert steps[9]["file"] == "procedure.txt" and "INTO driver_name" in steps[9]["content"] and "LIMIT 1" in steps[9]["content"] and "【？】" not in steps[9]["content"]
+    assert "CREATE PROCEDURE pro_GetDriverName(IN in_platenum VARCHAR(20), OUT driver_name VARCHAR(50))" in steps[9]["sql"][1]
+    assert "b.platenum = in_platenum" in steps[9]["sql"][1]
+
+
+def test_flat_question_store_merges_sources_and_preserves_mysql(tmp_path):
+    options = ["A. 选项甲", "B. 选项乙", "C. 选项丙", "D. 选项丁"]
+    q1 = {"q": 1, "stem": "合成题目一：请选择正确选项。", "options": options, "answer": "B", "pick": "选项乙",
+          "explanation": "", "mnemonic": ""}
+    q2 = {"q": 2, "stem": "合成题目二：请选择正确选项。", "options": options, "answer": "C", "pick": "选项丙",
+          "explanation": "", "mnemonic": ""}
+    bank = {"papers": [
+        {"id": "p1", "title": "合成卷一", "questions": [q1, q2]},
+        {"id": "p2", "title": "合成卷二", "questions": [dict(q1)]},
+    ]}
+    flat = flatten_bank(bank)
+    assert len(flat) == 2
+    assert all(x["kind"] == "choice" for x in flat)
+    assert any(len(x["sources"]) > 1 for x in flat)
+    store = QuestionStore(tmp_path / "questions.json")
+    store.sync_choice_from_bank(bank)
+    q = parse_question(SAMPLE)
+    q["guide_available"] = True
+    store.upsert(q)
+    assert store.stats()["total"] == 3 and store.stats()["mysql_practical"] == 1
+    # Re-syncing choice questions must keep collected MySQL practical questions.
+    store.sync_choice_from_bank(bank)
+    assert store.get(q["id"]) is not None and store.stats()["total"] == 3
+
+
+def _mysql_config(database: str) -> dict:
+    return {"host": "127.0.0.1", "user": "root", "password": "", "port": 6033, "fallback_port": 3306, "database": database}
+
+
+def _server_available() -> bool:
+    try:
+        st = mysql_status({"host": "127.0.0.1", "user": "root", "password": "", "port": 6033, "fallback_port": 3306, "database": "information_schema"})
+        return bool(st.get("connected"))
+    except Exception:
+        return False
+
+
+@pytest.mark.skipif(not _server_available(), reason="practice MySQL server not available")
+def test_apply_guide_on_temporary_mysql_database(tmp_path):
+    import pymysql
+
+    admin = pymysql.connect(host="127.0.0.1", port=6033, user="root", password="", autocommit=True, charset="utf8mb4")
+    dbname = "ttlx_selftest_" + uuid.uuid4().hex[:8]
+    folder = tmp_path / "answer"
+    folder.mkdir()
+    # Existing answer files must be backed up before being replaced.
+    (folder / "tj11.txt").write_text("old tj11", encoding="utf-8")
+    (folder / "trigger.txt").write_text("old trigger", encoding="utf-8")
+    record = parse_question(SAMPLE)
+    record["answer_folder"] = str(folder)
+    record["database"] = dbname
+    record["mysql"] = {"host": "127.0.0.1", "user": "root", "password": "", "ports": [6033]}
+    try:
+        with admin.cursor() as cur:
+            cur.execute(f"CREATE DATABASE `{dbname}` CHARACTER SET utf8mb4")
+            cur.execute(f"USE `{dbname}`")
+            # Deliberately wrong t_admin like a learner's first attempt: id lacks AUTO_INCREMENT.
+            cur.execute("CREATE TABLE t_admin (id INT(10) NOT NULL, username VARCHAR(20) DEFAULT NULL, password VARCHAR(20) DEFAULT NULL, PRIMARY KEY(id)) ENGINE=InnoDB DEFAULT CHARSET=utf8")
+            cur.execute("CREATE TABLE t_driver (id INT(11) NOT NULL AUTO_INCREMENT, name VARCHAR(50), sex CHAR(2), age INT(3), salary DECIMAL(10,2), PRIMARY KEY(id)) ENGINE=InnoDB DEFAULT CHARSET=utf8")
+            cur.execute("CREATE TABLE t_bus (id INT(10) NOT NULL AUTO_INCREMENT, platenum CHAR(20) NOT NULL, linenum CHAR(20) NOT NULL, PRIMARY KEY(id)) ENGINE=InnoDB DEFAULT CHARSET=utf8")
+            cur.execute("CREATE TABLE t_attendance (id INT(10) NOT NULL AUTO_INCREMENT, b_id INT(10) NOT NULL, d_id INT(10) NOT NULL, starttime DATETIME DEFAULT NULL, PRIMARY KEY(id)) ENGINE=InnoDB DEFAULT CHARSET=utf8")
+            cur.execute("INSERT INTO t_driver (id,name,sex,age,salary) VALUES (10001,'张三','男',30,5000),(10002,'李四','女',28,6000)")
+            cur.execute("INSERT INTO t_bus (id,platenum,linenum) VALUES (10001,'鄂A00001','518'),(10019,'鄂A10019','518'),(10020,'鄂A10020','546')")
+            cur.execute("INSERT INTO t_attendance (id,b_id,d_id,starttime) VALUES (10012,10001,10001,'2023-08-01 08:00:00'),(10013,10019,10002,'2023-08-01 09:30:00'),(10014,10020,10001,'2023-08-02 10:00:00')")
+        store = QuestionStore(tmp_path / "questions.json")
+        store.upsert(record)
+        cfg = _mysql_config(dbname)
+        with pytest.raises(WlksError):
+            apply_guide(store, cfg, record["id"], confirm=False)
+        res = apply_guide(store, cfg, record["id"], confirm=True)
+        assert res["ok"] is True, res
+        assert len(res["results"]) == 9 and all(r["ok"] for r in res["results"])
+        assert res["verification"]["ok"] is True
+        assert any(c["name"].startswith("9b.") and c["ok"] for c in res["verification"]["checks"])
+        # Backups contain the previous content.
+        backups = {Path(b["backup"]).name.split(".bak-")[0]: Path(b["backup"]).read_text(encoding="utf-8") for b in res["backups"]}
+        assert backups["tj11.txt"] == "old tj11" and backups["trigger.txt"] == "old trigger"
+        # Answer files were written and contain no placeholders.
+        assert "GROUP BY linenum" in (folder / "tj11.txt").read_text(encoding="utf-8")
+        assert "DATE(a.starttime) = '2023-08-01'" in (folder / "tj12.txt").read_text(encoding="utf-8")
+        for name in ("trigger.txt", "procedure.txt"):
+            txt = (folder / name).read_text(encoding="utf-8")
+            assert "【？】" not in txt and "INSERT INTO t_driver_audit" in txt if name == "trigger.txt" else "【？】" not in txt and "INTO driver_name" in txt
+        # Query the temporary DB and verify the stored objects + data.
+        with admin.cursor() as cur:
+            cur.execute(f"USE `{dbname}`")
+            cur.execute("SELECT EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME='t_admin' AND COLUMN_NAME='id'", (dbname,))
+            assert "auto_increment" in cur.fetchone()[0].lower()
+            cur.execute("SELECT COUNT(*) FROM t_attendance WHERE id=10012")
+            assert cur.fetchone()[0] == 0
+            cur.execute("SELECT driver_name FROM (SELECT @x:=0) init") if False else None
+            cur.execute("CALL pro_GetDriverName('鄂A10019', @dn)")
+            cur.execute("SELECT @dn")
+            assert cur.fetchone()[0] == "李四"
+            # Trigger smoke test: deleting a temporary driver should be audited.
+            cur.execute("INSERT INTO t_driver (id,name,sex,age,salary) VALUES (19999,'待删除','男',20,1000)")
+            cur.execute("DELETE FROM t_driver WHERE id=19999")
+            cur.execute("SELECT d_id FROM t_driver_audit WHERE d_id=19999")
+            assert cur.fetchone()[0] == 19999
+    finally:
+        try:
+            with admin.cursor() as cur:
+                cur.execute(f"DROP DATABASE IF EXISTS `{dbname}`")
+        finally:
+            admin.close()

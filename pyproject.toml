@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ttlx-studio-agent"
+version = "1.0.0"
+description = "Python AI & automation agent for TTLX Studio (practice mode)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+ttlx-agent = "ttlx_agent.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["ttlx_agent*"]
+
+[tool.setuptools.package-data]
+ttlx_agent = ["assets/*.ps1"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
