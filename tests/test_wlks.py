@@ -91,6 +91,63 @@ def test_flat_question_store_merges_sources_and_preserves_mysql(tmp_path):
     assert store.get(q["id"]) is not None and store.stats()["total"] == 3
 
 
+def test_wlks_ai_analysis_uses_large_token_budget_and_long_timeout(tmp_path, monkeypatch):
+    from ttlx_agent.agent import Agent, WLKS_ANALYSIS_MAX_TOKENS, WLKS_ANALYSIS_TIMEOUT_SECONDS
+    from ttlx_agent import agent as agent_module
+    from ttlx_agent.config import Config
+
+    monkeypatch.setenv("TTLX_HOME", str(tmp_path))
+    monkeypatch.setenv("TTLX_LEGACY_DIR", str(tmp_path / "_no_legacy"))
+    cfg = Config(tmp_path / "config.json")
+    cfg.data["ai"]["api_key"] = "test-key"
+    cfg.data["ai"]["timeout"] = 60.0
+    agent = Agent(config=cfg)
+    record = parse_question(SAMPLE)
+    agent.questions.upsert(record)
+
+    calls = {}
+
+    def fake_chat(messages, settings, *, max_tokens=900):
+        calls["messages"] = messages
+        calls["settings"] = dict(settings)
+        calls["max_tokens"] = max_tokens
+        return "## 解析\n\n```sql\nSELECT 1;\n```", {"model": "mock", "latency_ms": 123, "max_tokens": max_tokens}
+
+    monkeypatch.setattr(agent_module.ai_module, "chat_completion", fake_chat)
+    monkeypatch.setattr(agent_module.wlks_module, "get_schema_text", lambda config, rec: "CREATE TABLE t_driver (id INT);")
+    result = agent.wlks_ai_analyze(record["id"])
+
+    assert result["ok"] is True and result["truncated"] is False
+    assert "SELECT 1" in result["markdown"]
+    assert calls["max_tokens"] == WLKS_ANALYSIS_MAX_TOKENS >= 16384
+    assert calls["settings"]["timeout"] >= WLKS_ANALYSIS_TIMEOUT_SECONDS >= 240.0
+    assert "MySQL" in calls["messages"][0]["content"]
+
+
+def test_wlks_ai_analysis_marks_truncated_partial_output(tmp_path, monkeypatch):
+    from ttlx_agent.agent import Agent
+    from ttlx_agent import agent as agent_module
+    from ttlx_agent.config import Config
+
+    monkeypatch.setenv("TTLX_HOME", str(tmp_path))
+    monkeypatch.setenv("TTLX_LEGACY_DIR", str(tmp_path / "_no_legacy"))
+    cfg = Config(tmp_path / "config.json")
+    cfg.data["ai"]["api_key"] = "test-key"
+    agent = Agent(config=cfg)
+    record = parse_question(SAMPLE)
+    agent.questions.upsert(record)
+
+    monkeypatch.setattr(agent_module.wlks_module, "get_schema_text", lambda config, rec: "")
+    monkeypatch.setattr(
+        agent_module.ai_module,
+        "chat_completion",
+        lambda *args, **kwargs: ("只写了一半", {"model": "mock", "latency_ms": 1, "truncated": True, "max_tokens": 32768}),
+    )
+    result = agent.wlks_ai_analyze(record["id"])
+    assert result["ok"] is True and result["truncated"] is True
+    assert "只写了一半" in result["markdown"] and "可能不完整" in result["markdown"]
+
+
 def _mysql_config(database: str) -> dict:
     return {"host": "127.0.0.1", "user": "root", "password": "", "port": 6033, "fallback_port": 3306, "database": database}
 

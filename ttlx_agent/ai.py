@@ -27,7 +27,10 @@ class AIError(RuntimeError):
 # Reasoning models may spend most of the completion budget before writing the
 # final message.  A tiny cap makes a healthy endpoint look like an empty reply.
 TEST_MAX_TOKENS = 512
-MAX_REASONING_RETRY_TOKENS = 4096
+# A long MySQL analysis can legitimately need several thousand output tokens
+# after the reasoning phase.  4096 was too small and made the UI repeatedly
+# report finish_reason=length even though the model was healthy.
+MAX_REASONING_RETRY_TOKENS = 32768
 
 
 def endpoint_for(base_url: str) -> str:
@@ -94,22 +97,31 @@ def chat_completion(messages: list[dict[str, str]], settings: dict[str, Any], *,
                 raise AIError("AI 返回结构异常（缺少 choices[0].message.content）", fatal=False)
             if isinstance(content, list):
                 content = "".join(str(p.get("text") or "") for p in content if isinstance(p, dict))
-            if not str(content or "").strip():
-                finish_reason = choice.get("finish_reason")
-                has_reasoning = bool(message.get("reasoning_content") or message.get("reasoning"))
-                budget = int(payload["max_tokens"])
-                if finish_reason == "length" and attempt < retries and budget < MAX_REASONING_RETRY_TOKENS:
-                    # The final answer never started because thinking used the
-                    # whole budget.  Retry with more room instead of surfacing
-                    # a misleading "empty content" error.
-                    next_budget = min(MAX_REASONING_RETRY_TOKENS, budget * 2)
+            finish_reason = choice.get("finish_reason")
+            has_reasoning = bool(message.get("reasoning_content") or message.get("reasoning"))
+            budget = int(payload["max_tokens"])
+            text = str(content or "")
+            truncated = finish_reason == "length"
+            # A reasoning model can return partial final text when the budget
+            # runs out (the thinking alone may have used most of it).  Retry
+            # with a larger budget in both cases; the old code only retried
+            # when the final content was completely empty and would show a
+            # half-written MySQL analysis as if it were complete.
+            can_grow = attempt < retries and budget < MAX_REASONING_RETRY_TOKENS
+            if truncated and can_grow:
+                next_budget = min(MAX_REASONING_RETRY_TOKENS, budget * 2)
+                if next_budget > budget:
                     payload["max_tokens"] = next_budget
                     last_err = AIError(
-                        f"AI 未生成最终回答就被截断（max_tokens={budget}），正在提高输出上限重试",
+                        f"AI 输出达到上限（max_tokens={budget}），正在提高输出上限重试",
                         fatal=False,
                     )
+                    # Fall through to the backoff below and retry the request.
                 else:
-                    if finish_reason == "length":
+                    truncated = False
+            if not (truncated and payload["max_tokens"] > budget):
+                if not text.strip():
+                    if truncated:
                         why = "推理模型把输出额度用于思考，尚未生成最终回答" if has_reasoning else "模型输出达到上限，没有生成最终回答"
                         raise AIError(
                             f"{why}（finish_reason=length，max_tokens={budget}）；请提高输出上限或改用非推理模型",
@@ -117,14 +129,16 @@ def chat_completion(messages: list[dict[str, str]], settings: dict[str, Any], *,
                         )
                     why = "（推理模型只返回了思考内容，没有最终回答）" if has_reasoning else ""
                     raise AIError(f"AI 返回了空内容{why}", fatal=False)
-            else:
                 meta = {
                     "model": obj.get("model") or model,
                     "usage": obj.get("usage") or {},
-                    "finish_reason": choice.get("finish_reason"),
+                    "finish_reason": finish_reason,
                     "latency_ms": int((time.time() - started) * 1000),
+                    "max_tokens": budget,
                 }
-                return str(content), meta
+                if truncated:
+                    meta["truncated"] = True
+                return text, meta
         except urllib.error.HTTPError as exc:
             body = b""
             try:

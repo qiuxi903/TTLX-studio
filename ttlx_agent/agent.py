@@ -30,6 +30,14 @@ from . import wlks as wlks_module
 from .wlks_guide import build_guide
 
 
+# Long-form MySQL analysis needs far more room than a multiple-choice answer:
+# the reasoning phase alone can consume several thousand tokens before the
+# Markdown starts.  Keep the initial budget generous and let the generic
+# retry logic double it up to MAX_REASONING_RETRY_TOKENS.
+WLKS_ANALYSIS_MAX_TOKENS = 16384
+WLKS_ANALYSIS_TIMEOUT_SECONDS = 240.0
+
+
 class AgentError(RuntimeError):
     pass
 
@@ -437,7 +445,7 @@ class Agent:
             raise AgentError("还没有收集到 MySQL 实操题，请先点击「读取当前题目」")
         guide = build_guide(record)
         if not guide:
-            return {"available": False, "question_id": record.get("id"), "message": "当前题目暂无内置参考解答，可使用 AI 解析或 SQL 编辑器。"}
+            return {"available": False, "question_id": record.get("id"), "message": "当前题目暂无内置参考解答（这不是错误）。可点击上方「AI 解析（需联网）」，或使用下方 SQL 练习台。"}
         return {"available": True, "question_id": record.get("id"), **guide}
 
     def wlks_apply_all(self, question_id: str | None = None, confirm: bool = False) -> dict[str, Any]:
@@ -475,14 +483,36 @@ class Agent:
             "5. 最后给出自检方法。不要省略任何一题。\n\n"
             f"【题目】\n{record.get('stem') or ''}\n\n【当前数据库结构】\n{schema}\n"
         )
+        analysis_settings = dict(self.config.ai)
+        try:
+            analysis_timeout = float(analysis_settings.get("timeout") or 60)
+        except (TypeError, ValueError):
+            analysis_timeout = 60.0
+        # The default 60s is too short for a reasoning model writing a
+        # multi-thousand-token MySQL guide; only this long-form call is extended.
+        analysis_settings["timeout"] = max(analysis_timeout, WLKS_ANALYSIS_TIMEOUT_SECONDS)
         try:
             content, meta = ai_module.chat_completion(
                 [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                dict(self.config.ai), max_tokens=3000,
+                analysis_settings, max_tokens=WLKS_ANALYSIS_MAX_TOKENS,
             )
         except AIError as exc:
             raise AgentError(str(exc)) from exc
-        return {"ok": True, "markdown": content, "model": meta.get("model"), "latency_ms": meta.get("latency_ms")}
+        truncated = bool(meta.get("truncated"))
+        markdown = content
+        if truncated:
+            markdown = content.rstrip() + (
+                "\n\n> 注意：AI 输出达到本次额度上限，以上解析可能不完整。"
+                "可改用非推理模型，或稍后重试。"
+            )
+        return {
+            "ok": True,
+            "markdown": markdown,
+            "model": meta.get("model"),
+            "latency_ms": meta.get("latency_ms"),
+            "truncated": truncated,
+            "max_tokens": meta.get("max_tokens"),
+        }
 
     def list_runs(self, limit: int = 20) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []

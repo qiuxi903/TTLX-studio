@@ -199,3 +199,41 @@ def test_chat_completion_explains_reasoning_truncation_when_budget_cannot_grow_m
         assert [r["body"]["max_tokens"] for r in srv.requests] == [64, 128]
     finally:
         srv.close()
+
+
+def _length_partial(content="已经写出的部分解析……"):
+    return {
+        "model": "reasoning-model",
+        "choices": [
+            {
+                "finish_reason": "length",
+                "message": {"role": "assistant", "content": content, "reasoning_content": "Thinking"},
+            }
+        ],
+        "usage": {"completion_tokens": 64},
+    }
+
+
+def test_chat_completion_retries_when_partial_final_content_is_truncated():
+    srv = _Server([(200, _length_partial()), (200, _ok("完整的解析结果"))])
+    try:
+        settings = {"base_url": srv.base_url, "model": "reasoning-model", "api_key": "sk-test", "timeout": 10, "max_retries": 2}
+        content, meta = chat_completion([{"role": "user", "content": "写一份长解析"}], settings, max_tokens=64)
+        assert content == "完整的解析结果"
+        assert [r["body"]["max_tokens"] for r in srv.requests] == [64, 128]
+        assert not meta.get("truncated")
+        assert meta["max_tokens"] == 128
+    finally:
+        srv.close()
+
+
+def test_chat_completion_marks_truncated_when_retries_exhausted_with_partial_content():
+    srv = _Server([(200, _length_partial("部分内容")), (200, _length_partial("更多部分内容"))])
+    try:
+        settings = {"base_url": srv.base_url, "model": "reasoning-model", "api_key": "sk-test", "timeout": 10, "max_retries": 1}
+        content, meta = chat_completion([{"role": "user", "content": "写一份长解析"}], settings, max_tokens=64)
+        assert content == "更多部分内容"
+        assert meta["truncated"] is True and meta["finish_reason"] == "length"
+        assert meta["max_tokens"] == 128
+    finally:
+        srv.close()

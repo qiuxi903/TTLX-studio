@@ -10,7 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const APP_TITLE: &str = "TTLX Studio · 智能练习助手";
-const APP_VERSION: &str = "1.0.1";
+const APP_VERSION: &str = "1.0.2";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -473,7 +473,11 @@ impl TtlxApp {
         // state, not an error worth a toast.  The MySQL page already shows the
         // message inline after an explicit "读取当前题目" click.
         let quiet_wlks_missing = matches!(pending, Some(Pending::WlksRead)) && msg.contains("K_CLIENT");
-        if !quiet_wlks_missing {
+        // These pending kinds write their own, more specific error line below;
+        // avoid showing the same failure twice ("操作失败" + "WLKS 读取失败" /
+        // "AI 解析失败").
+        let has_own_error_log = matches!(pending, Some(Pending::WlksRead) | Some(Pending::WlksAi));
+        if !quiet_wlks_missing && !has_own_error_log {
             self.push_log(LogLevel::Error, format!("操作失败：{}", msg));
         }
         match pending {
