@@ -28,6 +28,10 @@ class AnswerError(AutomationError):
     pass
 
 
+class ReviewPageError(AutomationError):
+    """The client is on a read-only review page, not an active exam page."""
+
+
 class CancelledError(RuntimeError):
     pass
 
@@ -125,6 +129,27 @@ _WINFORMS_CONTAINER_NAME = re.compile(
     re.IGNORECASE,
 )
 
+# The client has several read-only pages that can still contain a numbered
+# question tree and A-D option text (notably 错题本 and 试题解析).  They must
+# never be treated as an active exam: scanning them would feed review text to
+# the solver, and clicking their "options" would be meaningless.  Keep these
+# markers tied to UI chrome/titles, never to question stems or option text.
+_REVIEW_PAGE_MARKERS = (
+    "错题本", "错题训练", "查看错题", "试题解析", "答案和解析",
+    "查看答案", "错误反馈",
+)
+_REVIEW_WINDOW_MARKERS = (
+    "错题", "试题解析", "答案和解析", "答题结果", "练习报告", "考试成绩", "考试结果",
+)
+_REVIEW_AUTOMATION_IDS = {
+    "btnShowAnswer", "btnErrorBack", "btnPratice", "btnDetail",
+    "btnExerAgain", "btnViewResult", "rtxtContent",
+}
+REVIEW_PAGE_MESSAGE = (
+    "检测到当前是错题本 / 试题解析等查看页面，不是正在作答的选择题页面。"
+    "已停止扫描和作答，不会点击选项或写入题库。请返回正在作答的题目页后重试。"
+)
+
 
 def _dpi_aware() -> None:
     if os.name != "nt":
@@ -204,6 +229,51 @@ class TTLXClient:
                 raise AutomationError("检测到 TTLX 进程，但没有找到可见的主窗口（可能仍在启动或已最小化到托盘）")
             raise AutomationError("TTStuentExam 未运行，请先打开天天乐学学生端并进入选择题练习")
         return info
+
+    def _window_title(self, hwnd: int) -> str:
+        """Read the top-level window title cheaply (used to spot review forms)."""
+        if os.name != "nt":
+            return ""
+        try:
+            length = int(_user32.GetWindowTextLengthW(int(hwnd)))
+            if length <= 0:
+                return ""
+            buf = ctypes.create_unicode_buffer(length + 1)
+            _user32.GetWindowTextW(int(hwnd), buf, length + 1)
+            return buf.value.strip()
+        except Exception:
+            return ""
+
+    def _is_review_page(self, state: dict[str, Any], title: str | None = None) -> bool:
+        """True for read-only wrong-question / answer-analysis pages.
+
+        Markers are checked only in window titles and non-text-edit chrome
+        nodes.  A legitimate question stem or option that happens to mention
+        "错题本" must not trigger this guard.
+        """
+        window_title = str(title if title is not None else "").strip()
+        if any(marker in window_title for marker in _REVIEW_WINDOW_MARKERS):
+            return True
+        stem_key = norm(state.get("stem"))
+        option_keys = {norm(item) for item in (state.get("options") or []) if str(item).strip()}
+        for node in state.get("_nodes") or []:
+            automation_id = str(node.get("automation_id") or "")
+            if automation_id in _REVIEW_AUTOMATION_IDS:
+                return True
+            if node.get("control_type") in _VALUE_TEXT_CONTROL_TYPES:
+                continue
+            if norm(node.get("name")) in option_keys or (stem_key and norm(node.get("name")) == stem_key):
+                continue
+            name = re.sub(r"\s+", "", str(node.get("name") or ""))
+            if name and any(marker in name for marker in _REVIEW_PAGE_MARKERS):
+                return True
+        return False
+
+    def _annotate_state(self, state: dict[str, Any], hwnd: int) -> dict[str, Any]:
+        title = self._window_title(hwnd)
+        state["window_title"] = title
+        state["review_page"] = self._is_review_page(state, title)
+        return state
 
     def activate(self, hwnd: int | None = None) -> bool:
         if hwnd is None:
@@ -488,11 +558,13 @@ class TTLXClient:
             hwnd = self.require_window()["hwnd"]
         native_root, native_nodes = self._native_snapshot(hwnd)
         state = self._parse_state(native_root, native_nodes)
+        self._annotate_state(state, hwnd)
         if state["stem"] and len(state["ops"]) >= 4:
             return state
         try:
             uia_root, uia_nodes = self._collect_nodes(hwnd)
             uia_state = self._parse_state(uia_root, uia_nodes)
+            self._annotate_state(uia_state, hwnd)
         except Exception:
             if state["ops"] or state["stem"]:
                 return state
@@ -500,8 +572,13 @@ class TTLXClient:
         if (bool(uia_state["stem"]), len(uia_state["ops"]), uia_state["nodes"]) > (
             bool(state["stem"]), len(state["ops"]), state["nodes"]
         ):
-            return uia_state
-        return state
+            chosen = uia_state
+        else:
+            chosen = state
+        # Either snapshot may expose the review-page marker (for example a
+        # UIA-only button automation id); never lose it when choosing a state.
+        chosen["review_page"] = bool(state.get("review_page") or uia_state.get("review_page"))
+        return chosen
 
     def _find_cells(
         self,
@@ -558,6 +635,8 @@ class TTLXClient:
                 raise CancelledError("扫描已取消")
             time.sleep(max(1, poll_ms) / 1000.0)
             cur = self.read_state(hwnd)
+            if cur.get("review_page"):
+                raise ReviewPageError(REVIEW_PAGE_MESSAGE)
             key = self._state_key(cur)
             if previous_key is not None and key == previous_key:
                 continue
@@ -599,6 +678,8 @@ class TTLXClient:
         while (time.perf_counter() - started) * 1000 < max_ms:
             time.sleep(poll / 1000.0)
             cur = self.read_state(hwnd)
+            if cur.get("review_page"):
+                raise ReviewPageError(REVIEW_PAGE_MESSAGE)
             if len(cur["options"]) < 4:
                 continue
             key = cur["stem"] + "||" + "||".join(cur["options"])
@@ -739,6 +820,8 @@ class TTLXClient:
             fill(1, "NO_FOCUS")
             return results
         initial = self.read_state(hwnd)
+        if initial.get("review_page"):
+            raise ReviewPageError(REVIEW_PAGE_MESSAGE)
         cells = self._find_cells(hwnd, 1, root_x=initial["root"]["x"], nodes=initial.get("_nodes"))
         if not cells:
             fill(1, "NUMBER_NOT_FOUND")
@@ -863,6 +946,9 @@ class TTLXClient:
         if not target_dir.is_dir():
             raise AnswerError(f"落盘目录不存在: {target_dir}")
         hwnd = self.require_window()["hwnd"]
+        initial_state = self.read_state(hwnd)
+        if initial_state.get("review_page"):
+            raise ReviewPageError(REVIEW_PAGE_MESSAGE)
         wait = int(wait_ms if wait_ms is not None else self.config.get("wait_ms", 500))
         delay = int(key_delay_ms if key_delay_ms is not None else self.config.get("key_delay_ms", 320))
         first_key = norm(valid_items[0].get("text"))
@@ -903,6 +989,8 @@ class TTLXClient:
                 entries.append({"seq": 0, "status": "NO_FOCUS", "message": "窗口失去焦点，已中止"})
                 break
             st = self.read_state(hwnd)
+            if st.get("review_page"):
+                raise ReviewPageError(REVIEW_PAGE_MESSAGE)
             if len(st["ops"]) < 4:
                 entries.append({"seq": 0, "status": "NOT_CHOICE", "message": "当前不是选择题界面，已停止"})
                 break

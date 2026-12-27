@@ -13,4 +13,4 @@ if _VENDOR_DIR.is_dir():
     if _vendor_text not in _sys.path:
         _sys.path.insert(0, _vendor_text)
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"

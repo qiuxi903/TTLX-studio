@@ -2,6 +2,21 @@
 
 本项目遵循语义化版本。
 
+## [1.0.1] - 2026-12-27
+
+### 修复
+
+- **不再因 MySQL 工具误弹窗**：进入「MySQL 实操」页面只刷新状态，不再自动读取 K_CLIENT 题目；未打开 `C:\WLKS\K_CLIENT.EXE` 时不会弹出「操作失败 / WLKS 读取失败」。手动点击「读取当前题目」时，K_CLIENT 未启动只在页面内提示，不弹 Toast。
+- **错题本 / 试题解析页不再被当成考试页**：识别「错题本」「错题训练」「试题解析」「答案和解析」等查看页面（窗口标题、标签、按钮、UIA automation id），扫描和作答都会在点击前中止；不会把错题页文本交给 AI，不会自动点选，也不会写入题库。
+- 扫描被查看页拦截时，运行记录标记为 `error` 并记录原因；不会产生 `answers.json` 或 AI 学习记录。
+
+### 验证
+
+- Windows / Python 3.12：新增 3 个回归测试，相关测试 17 passed。
+- 完整测试：64 passed, 1 skipped；另有 1 项 `test_real_native_suspend_and_resume_on_dummy_process` 在当前环境失败（Windows 进程挂起 API 未冻结子进程，非本版改动路径），详见发布说明。
+
+[1.0.1]: https://github.com/qiuxi903/TTLX-studio/releases/tag/v1.0.1
+
 ## [1.0.0] - 2026-12-27
 
 首个公开开源版本。

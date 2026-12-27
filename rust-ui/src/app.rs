@@ -10,7 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const APP_TITLE: &str = "TTLX Studio · 智能练习助手";
-const APP_VERSION: &str = "1.0.0";
+const APP_VERSION: &str = "1.0.1";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -469,7 +469,13 @@ impl TtlxApp {
     }
 
     fn handle_error(&mut self, pending: Option<Pending>, msg: String) {
-        self.push_log(LogLevel::Error, format!("操作失败：{}", msg));
+        // WLKS is an optional tool: not having K_CLIENT open is an expected
+        // state, not an error worth a toast.  The MySQL page already shows the
+        // message inline after an explicit "读取当前题目" click.
+        let quiet_wlks_missing = matches!(pending, Some(Pending::WlksRead)) && msg.contains("K_CLIENT");
+        if !quiet_wlks_missing {
+            self.push_log(LogLevel::Error, format!("操作失败：{}", msg));
+        }
         match pending {
             Some(Pending::Command(_)) | Some(Pending::TestAi) | Some(Pending::Rebuild) | Some(Pending::SaveConfig) => {
                 self.running = false;
@@ -494,8 +500,14 @@ impl TtlxApp {
                 self.wlks_apply_confirm = false;
                 self.wlks_apply_result = None;
                 self.wlks_history = false;
-                self.push_log(LogLevel::Error, format!("WLKS 读取失败：{}", msg));
-                self.toast(ToastKind::Error, msg);
+                if msg.contains("K_CLIENT") {
+                    // Expected when the optional MySQL client is not open;
+                    // keep the message inline on the MySQL page only.
+                    self.push_log(LogLevel::Warn, format!("WLKS 读取提示：{}", msg));
+                } else {
+                    self.push_log(LogLevel::Error, format!("WLKS 读取失败：{}", msg));
+                    self.toast(ToastKind::Error, msg);
+                }
             }
             Some(Pending::WlksGuide) => {
                 self.wlks_loading = false;
@@ -2711,7 +2723,6 @@ impl eframe::App for TtlxApp {
         if self.tab == Tab::Mysql && self.connected && !self.wlks_auto_loaded {
             self.wlks_auto_loaded = true;
             self.refresh_wlks();
-            self.wlks_read();
         }
         self.render_sidebar_light(ctx);
         egui::CentralPanel::default()

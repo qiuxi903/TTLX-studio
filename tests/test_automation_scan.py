@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ttlx_agent.automation import CancelledError, TTLXClient, VK_F2
+from ttlx_agent.automation import CancelledError, ReviewPageError, TTLXClient, VK_F2
 from ttlx_agent.normalize import valid_choice
 
 
@@ -154,6 +154,38 @@ class FakeScreenClient(TTLXClient):
             self.index += 1
 
 
+class WrongQuestionBookClient(FakeScreenClient):
+    """The wrong-question book reuses a numbered tree and A-D text."""
+
+    def __init__(self):
+        super().__init__(SAMPLE_QUESTIONS)
+
+    def _window_title(self, hwnd):
+        # The top-level form title is generic; the marker is in a child label.
+        return "天天乐学考试系统"
+
+    def _collect_nodes(self, hwnd):
+        nodes = []
+        for i in range(len(self.questions)):
+            nodes.append(_node(str(i + 1), 40 + (i % 10) * 36, 80 + (i // 10) * 36, 32, 32))
+        nodes.append(_node("测试的错题本", 700, 60, 300, 30))
+        nodes.append(_node("错题训练", 700, 900, 100, 30, 50000))
+        q = self.questions[0]
+        nodes.append(_node(q["stem"], 700, 120, 860, 70, 50030))
+        nodes.extend(_option_nodes(q["options"]))
+        return dict(ROOT), nodes
+
+
+class AnswerAnalysisTitleClient(FakeScreenClient):
+    """FrmShowAnswer has almost no text chrome; its window title is the signal."""
+
+    def __init__(self):
+        super().__init__(SAMPLE_QUESTIONS)
+
+    def _window_title(self, hwnd):
+        return "答案和解析"
+
+
 SAMPLE_QUESTIONS = [
     {
         "stem": "既能向主机输入数据又能接收由主机输出数据的设备是（   ）。",
@@ -242,3 +274,25 @@ def test_answer_clicks_each_answer_once_and_advances_with_f2(tmp_path):
     assert len(client.clicks) == 4 and client.clicks[0] == (56, 96)
     assert all(x >= client.left_panel_width for x, _ in client.clicks[1:])
     assert client.keys == [VK_F2, VK_F2]
+
+
+def test_wrong_question_book_page_is_blocked_before_scan_or_answer(tmp_path):
+    client = WrongQuestionBookClient()
+    state = client.read_state(12345)
+    assert state["review_page"] is True
+    with pytest.raises(ReviewPageError, match="错题本"):
+        client.scan(total=3)
+    assert client.clicks == [] and client.keys == []
+    scan = [{"q": 1, "text": q["stem"], "options": q["options"], "settled": True} for q in SAMPLE_QUESTIONS]
+    with pytest.raises(ReviewPageError):
+        client.answer(scan, {"1": "C"}, paper_dir=tmp_path)
+    assert client.clicks == [] and client.keys == []
+
+
+def test_answer_analysis_form_title_is_blocked_before_scan():
+    client = AnswerAnalysisTitleClient()
+    state = client.read_state(12345)
+    assert state["review_page"] is True
+    with pytest.raises(ReviewPageError):
+        client.scan(total=1)
+    assert client.clicks == [] and client.keys == []

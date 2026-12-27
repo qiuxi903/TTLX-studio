@@ -525,6 +525,12 @@ class Agent:
         except CancelledError:
             self._update_meta(rid, status="cancelled")
             raise
+        except AutomationError as exc:
+            # A read-only review page is a deliberate stop, not a scan result.
+            # Record the reason and leave the run visible in history.
+            self._update_meta(rid, status="error", message=str(exc))
+            self.emit("stage", {"stage": "scan", "status": "blocked", "run_id": rid, "message": str(exc)})
+            raise
         _write_json(runs_dir() / rid / "scan.json", scan)
         valid = [it for it in scan if valid_choice(it)]
         invalid = [int(it.get("q", 0)) for it in scan if not valid_choice(it)]

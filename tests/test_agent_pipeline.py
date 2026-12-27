@@ -6,6 +6,7 @@ import pytest
 
 from ttlx_agent.agent import Agent
 from ttlx_agent.ai import AIError
+from ttlx_agent.automation import ReviewPageError
 from ttlx_agent.config import Config
 from ttlx_agent.normalize import option_body, stem_key
 from ttlx_agent.saved_answers import SavedRecord
@@ -242,6 +243,36 @@ def test_status_shape(env):
     tmp_path = env
     agent = Agent(config=_config(tmp_path), backend=FakeBackend([], tmp_path))
     st = agent.status()
-    assert st["version"] == "1.0.0" and st["bank"]["stats"]["questions"] == SYNTHETIC_COUNT
+    assert st["version"] == "1.0.1" and st["bank"]["stats"]["questions"] == SYNTHETIC_COUNT
     assert st["ai"]["ready"] is False and st["ai"]["api_key_set"] is False
     assert "client" in st and "saved_reader" in st
+
+
+def test_review_page_scan_stops_before_ai_or_bank_learning(tmp_path, monkeypatch):
+    monkeypatch.setenv("TTLX_HOME", str(tmp_path))
+    monkeypatch.setenv("TTLX_LEGACY_DIR", str(tmp_path / "_no_legacy"))
+
+    class ReviewBackend:
+        def status(self):
+            return {"running": True, "installed": True, "answer_root": str(tmp_path), "paper_dirs": [], "latest_paper": None}
+
+        def scan(self, *args, **kwargs):
+            raise ReviewPageError("检测到当前是错题本 / 试题解析等查看页面，不是正在作答的选择题页面。")
+
+    calls = []
+
+    def fake_ai(*args, **kwargs):
+        calls.append(1)
+        return {"answer": "B", "pick": "乙选项"}
+
+    agent = Agent(config=_config(tmp_path, api_key="test-key"), backend=ReviewBackend(), ai_solver=fake_ai)
+    with pytest.raises(ReviewPageError):
+        agent.run(total=1, mode="bank_first")
+
+    assert calls == []
+    assert agent.questions.stats()["total"] == 0
+    runs = list((tmp_path / "runs").iterdir())
+    assert len(runs) == 1
+    meta = json.loads((runs[0] / "run.json").read_text(encoding="utf-8"))
+    assert meta["status"] == "error" and "错题本" in meta["message"]
+    assert not (runs[0] / "answers.json").exists()

@@ -6,8 +6,8 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ## 当前版本
 
-- **v1.0.0** · 首个公开开源版本
-- 发行说明：[docs/release-notes-v1.0.0.md](docs/release-notes-v1.0.0.md)
+- **v1.0.1** · 修复 MySQL 误弹窗与错题页误扫描
+- 发行说明：[docs/release-notes-v1.0.1.md](docs/release-notes-v1.0.1.md)
 - 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
 
 ### 从空白数据开始
@@ -164,7 +164,7 @@ ttlx-studio/
 ├─ bin/ttlx-studio.exe          发行包中的已编译 Rust 前端
 ├─ data/                       运行时数据（空白；除 README 外被忽略）
 ├─ runs/                       运行产物（自动创建并被忽略）
-├─ docs/release-notes-v1.0.0.md
+├─ docs/release-notes-v1.0.1.md
 ├─ rust-ui/                    Rust 前端源码（egui / eframe）
 │  ├─ src/app.rs                页面、事件处理与状态
 │  ├─ src/bridge.rs             拉起 Python 侧车
@@ -209,7 +209,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-在 Windows / Python 3.14 的开发机上：**60 passed, 3 skipped**。跳过项为真实练习 MySQL 临时库集成测试（本机 MySQL 未运行）与需要真实客户端程序集的落盘回读测试。
+在 Windows / Python 3.12 的开发机上：**64 passed, 1 skipped**；另有 1 项既有进程挂起测试在当前环境失败（`NtSuspendProcess` 返回成功但子进程未冻结，与本版修改无关）。跳过项为真实练习 MySQL 临时库集成测试（本机 MySQL 未运行）。
 
 ## 已知边界
 
