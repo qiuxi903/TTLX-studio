@@ -390,6 +390,160 @@ def _backup_answer_files(record: dict[str, Any], guide: dict[str, Any]) -> list[
     return backups
 
 
+def _strip_sql_fence(text: str) -> str:
+    t = str(text or "").strip()
+    if t.startswith("```"):
+        t = re.sub(r"^```[A-Za-z0-9_+.-]*\s*", "", t)
+        t = re.sub(r"\s*```$", "", t)
+    return t.strip()
+
+
+def normalize_ai_plan(content: str) -> dict[str, Any]:
+    """Parse the structured JSON answer used by the MySQL AI helper.
+
+    The model returns ``{"markdown": "...", "steps": [...]}``.  Only the
+    explicit fields ``sql`` / ``file`` + ``content`` are executed by
+    :func:`apply_ai_plan`; explanatory Markdown is never executed as SQL.
+    """
+    text = str(content or "").strip()
+    if not text:
+        raise WlksError("AI 返回内容为空")
+    if text.startswith("```"):
+        text = re.sub(r"^```[A-Za-z0-9_+.-]*\s*", "", text)
+        text = re.sub(r"\s*```$", "", text).strip()
+    obj: Any = None
+    try:
+        obj = json.loads(text)
+    except Exception:
+        decoder = json.JSONDecoder()
+        for match in re.finditer(r"\{", text):
+            try:
+                candidate, _end = decoder.raw_decode(text[match.start():])
+            except Exception:
+                continue
+            if isinstance(candidate, dict) and isinstance(candidate.get("steps"), list):
+                obj = candidate
+                break
+    if not isinstance(obj, dict) or not isinstance(obj.get("steps"), list):
+        raise WlksError("AI 返回的不是可执行方案（缺少合法 JSON 的 steps 字段）")
+    steps: list[dict[str, Any]] = []
+    for idx, raw in enumerate(obj.get("steps") or [], 1):
+        if not isinstance(raw, dict):
+            continue
+        try:
+            no = int(raw.get("no") or idx)
+        except (TypeError, ValueError):
+            no = idx
+        title = str(raw.get("title") or f"第 {no} 步").strip()
+        raw_sql = raw.get("sql") or []
+        if isinstance(raw_sql, str):
+            raw_sql = [raw_sql]
+        if not isinstance(raw_sql, list):
+            raw_sql = []
+        sql = [_strip_sql_fence(stmt) for stmt in raw_sql if str(stmt or "").strip()]
+        sql = [stmt for stmt in sql if stmt]
+        raw_file = raw.get("file")
+        file_name: str | None = None
+        file_content: str | None = None
+        if isinstance(raw_file, str) and raw_file.strip() and raw_file.strip().lower() not in {"null", "none"}:
+            candidate_name = raw_file.strip().replace("\\", "/").split("/")[-1].strip()
+            if not candidate_name or candidate_name in {".", ".."} or any(ch in candidate_name for ch in '<>:"|?*'):
+                raise WlksError(f"第 {no} 步的答案文件名不合法: {raw_file!r}")
+            if not isinstance(raw.get("content"), str) or not str(raw.get("content") or "").strip():
+                raise WlksError(f"第 {no} 步要求写文件 {candidate_name}，但 content 为空")
+            file_name = candidate_name
+            file_content = str(raw["content"])
+        if not sql and not file_name:
+            continue
+        steps.append({
+            "no": no, "title": title,
+            "kind": "sql_file" if (file_name and sql) else ("file" if file_name else "sql"),
+            "sql": sql, "file": file_name, "content": file_content,
+        })
+    if not steps:
+        raise WlksError("AI 方案里没有任何可执行的 SQL 或答案文件")
+    steps.sort(key=lambda s: int(s["no"]))
+    return {"markdown": str(obj.get("markdown") or "").strip(), "steps": steps}
+
+
+def apply_ai_plan(
+    store: Any, config: Any, question_id: str | None,
+    steps: list[dict[str, Any]], *, confirm: bool = False,
+) -> dict[str, Any]:
+    """Execute an AI-generated step plan after explicit confirmation.
+
+    Existing answer files are backed up first.  SQL is executed on the current
+    practice database; file contents are written only to the question's
+    answer folder (names are restricted to a single file name).
+    """
+    if not confirm:
+        raise WlksError("写入练习数据库/答题文件前需要明确确认")
+    record = store.get(question_id) if question_id else None
+    if record is None:
+        record = next((it for it in store.items if it.get("kind") == "mysql_practical"), None)
+    if not record:
+        raise WlksError("还没有收集到 MySQL 实操题，请先点击「读取当前题目」")
+    if not isinstance(steps, list) or not steps:
+        raise WlksError("AI 方案为空，请先重新进行 AI 解析")
+    folder = Path(record.get("answer_folder") or "")
+    clean_steps = sorted(steps, key=lambda s: int(s.get("no") or 0))
+    for step in clean_steps:
+        fname = step.get("file")
+        if fname and (not isinstance(fname, str) or Path(fname).name != fname or fname in {".", ".."}):
+            raise WlksError(f"第 {step.get('no')} 步的答案文件名不合法: {fname!r}")
+    need_files = any(step.get("file") for step in clean_steps)
+    if need_files and not folder.is_dir():
+        raise WlksError(f"答题文件夹不存在：{folder}")
+    backups = _backup_answer_files(record, {"steps": clean_steps}) if need_files else []
+    results: list[dict[str, Any]] = []
+    conn = None
+    port: int | None = None
+    try:
+        conn, port = _connect(config, record)
+        with conn.cursor() as cur:
+            for step in clean_steps:
+                item: dict[str, Any] = {
+                    "no": int(step.get("no") or 0), "title": str(step.get("title") or ""),
+                    "ok": False, "sql_count": len(step.get("sql") or []), "file": None,
+                }
+                try:
+                    for stmt in step.get("sql") or []:
+                        cur.execute(stmt)
+                    if step.get("file"):
+                        target = folder / str(step["file"])
+                        target.write_bytes(str(step.get("content") or "").encode("utf-8"))
+                        item["file"] = str(target)
+                    item["ok"] = True
+                    item["detail"] = "SQL 已执行" + ("，答案文件已写入" if step.get("file") else "")
+                except Exception as exc:
+                    item["detail"] = f"{type(exc).__name__}: {exc}"
+                    results.append(item)
+                    return {"ok": False, "results": results, "failed_step": item["no"], "message": f"第 {item['no']} 步失败：{exc}", "backups": backups}
+                results.append(item)
+    finally:
+        if conn is not None:
+            conn.close()
+    checks: list[dict[str, Any]] = []
+    for step in clean_steps:
+        no = int(step.get("no") or 0)
+        if step.get("file"):
+            target = folder / str(step["file"])
+            try:
+                actual = target.read_text(encoding="utf-8-sig")
+                same = actual.replace("\r\n", "\n").rstrip("\n") == str(step.get("content") or "").replace("\r\n", "\n").rstrip("\n")
+                checks.append({"name": f"{no}. 答案文件 {step['file']} 回读一致", "ok": same, "detail": str(target)})
+            except Exception as exc:
+                checks.append({"name": f"{no}. 答案文件 {step['file']} 可回读", "ok": False, "detail": str(exc)})
+        if step.get("sql"):
+            checks.append({"name": f"{no}. SQL 已执行（{len(step['sql'])} 条）", "ok": True, "detail": "执行过程中未报错"})
+    all_ok = all(c["ok"] for c in checks)
+    return {
+        "ok": all_ok, "results": results, "backups": backups,
+        "verification": {"ok": all_ok, "checks": checks, "port": port},
+        "message": "AI 方案已写入并完成文件回读校验" if all_ok else "AI 方案已执行，但部分文件回读不一致，请检查",
+    }
+
+
 def apply_guide(store: Any, config: Any, question_id: str | None, *, confirm: bool = False) -> dict[str, Any]:
     if not confirm:
         raise WlksError("写回练习数据库/答题文件前需要明确确认")

@@ -6,8 +6,8 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ## 当前版本
 
-- **v1.0.2** · 修复 MySQL AI 解析的输出上限问题
-- 发行说明：[docs/release-notes-v1.0.2.md](docs/release-notes-v1.0.2.md)
+- **v1.0.3** · MySQL AI 解析后可一键写入数据库与答题文件
+- 发行说明：[docs/release-notes-v1.0.3.md](docs/release-notes-v1.0.3.md)
 - 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
 
 ### 从空白数据开始
@@ -164,7 +164,7 @@ ttlx-studio/
 ├─ bin/ttlx-studio.exe          发行包中的已编译 Rust 前端
 ├─ data/                       运行时数据（空白；除 README 外被忽略）
 ├─ runs/                       运行产物（自动创建并被忽略）
-├─ docs/release-notes-v1.0.2.md
+├─ docs/release-notes-v1.0.3.md
 ├─ rust-ui/                    Rust 前端源码（egui / eframe）
 │  ├─ src/app.rs                页面、事件处理与状态
 │  ├─ src/bridge.rs             拉起 Python 侧车

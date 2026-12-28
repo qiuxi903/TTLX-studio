@@ -699,35 +699,92 @@ class TTLXClient:
         return st
 
     # ------------------------------------------------------------------ filesystem
+    def _answer_root_candidates(self) -> list[tuple[Path, str]]:
+        """Places where supported TTLX clients persist answer records.
+
+        Older clients put answer files directly under
+        ``C:\\ProgramData\\TTLXData\\Exercise``.  Newer TTLXStudentClient
+        installs use ``C:\\TTLX\\TTLXExam\\<student-guid>\\<paper-code>`` or
+        ``C:\\TTLX\\TTLXExercise\\<student-guid>\\<date>\\<paper-code>``.
+        """
+        out: list[tuple[Path, str]] = []
+        seen: set[str] = set()
+
+        def add(path: Path, kind: str) -> None:
+            key = str(path).casefold()
+            if key not in seen:
+                seen.add(key)
+                out.append((path, kind))
+
+        add(Path(self.answer_root), "auto")
+        drive = os.environ.get("SystemDrive") or "C:"
+        new_base = Path(drive + "\\TTLX")
+        add(new_base / "TTLXExam", "nested")
+        add(new_base / "TTLXExercise", "nested")
+        add(new_base / "TTLXWrongTrain", "nested")
+        add(Path(drive + "\\TTLXExercise"), "nested")
+        return out
+
+    def _iter_paper_dirs(self, root: Path, kind: str) -> list[Path]:
+        """Enumerate paper folders for old flat and new nested client layouts."""
+        if not root.is_dir():
+            return []
+        if kind in {"auto", "flat"}:
+            try:
+                direct = [d for d in root.iterdir() if d.is_dir()]
+            except OSError:
+                direct = []
+            if direct:
+                return direct
+        if kind in {"auto", "nested"}:
+            # Paper codes look like ``4948-7270`` / ``QQ1400-5487``.
+            # Never descend into operation-question asset folders.
+            found: list[Path] = []
+            try:
+                for d in root.rglob("*"):
+                    if not d.is_dir():
+                        continue
+                    try:
+                        rel = d.relative_to(root)
+                    except ValueError:
+                        continue
+                    if len(rel.parts) <= 4 and re.match(r"^[A-Za-z]*\d+(?:-\d+)+$", d.name):
+                        found.append(d)
+            except OSError:
+                pass
+            return found
+        return []
+
     def list_paper_dirs(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        if not self.answer_root.is_dir():
-            return out
-        try:
-            dirs = [d for d in self.answer_root.iterdir() if d.is_dir()]
-        except OSError:
-            return out
-        for d in dirs:
-            try:
-                st = d.stat()
+        seen: set[str] = set()
+        for root, kind in self._answer_root_candidates():
+            for d in self._iter_paper_dirs(root, kind):
+                key = str(d).casefold()
+                if key in seen:
+                    continue
+                seen.add(key)
                 try:
-                    files = sum(1 for f in d.iterdir() if f.is_file())
+                    st = d.stat()
+                    try:
+                        files = sum(1 for f in d.iterdir() if f.is_file())
+                    except OSError:
+                        files = 0
+                    out.append({
+                        "name": d.name, "path": str(d), "mtime": st.st_mtime,
+                        "mtime_text": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                        "files": files, "root": str(root),
+                    })
                 except OSError:
-                    files = 0
-                out.append({
-                    "name": d.name, "path": str(d), "mtime": st.st_mtime,
-                    "mtime_text": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
-                    "files": files,
-                })
-            except OSError:
-                continue
+                    continue
         out.sort(key=lambda x: x["mtime"], reverse=True)
         return out
 
     def latest_paper_dir(self) -> Path:
         dirs = self.list_paper_dirs()
         if not dirs:
-            raise AutomationError(f"没有找到答题落盘目录（{self.answer_root}）。请先在客户端中打开一份练习卷")
+            checked = ", ".join(str(root) for root, _kind in self._answer_root_candidates() if root.is_dir())
+            raise AutomationError(f"没有找到答题落盘目录（已检查 {checked or self.answer_root}）。请先在客户端中打开一份练习卷")
         return Path(dirs[0]["path"])
 
     @staticmethod
@@ -754,6 +811,7 @@ class TTLXClient:
     def status(self) -> dict[str, Any]:
         info = self.find_window()
         dirs = self.list_paper_dirs()
+        active_root = dirs[0].get("root") if dirs else str(self.answer_root)
         return {
             "process": self.process_name,
             "running": bool(info.get("running")),
@@ -763,8 +821,8 @@ class TTLXClient:
             "installed": self.install_dir.is_dir(),
             "install_dir": str(self.install_dir),
             "model_dll": (self.install_dir / "TTLX.Model.dll").is_file(),
-            "answer_root": str(self.answer_root),
-            "answer_root_exists": self.answer_root.is_dir(),
+            "answer_root": str(active_root),
+            "answer_root_exists": bool(dirs) or self.answer_root.is_dir(),
             "paper_dirs": dirs[:20],
             "latest_paper": dirs[0] if dirs else None,
         }
@@ -942,9 +1000,23 @@ class TTLXClient:
         if len(mapping) < len(valid_items) and not allow_partial:
             missing = [int(it["q"]) for it in valid_items if norm(it.get("text")) not in mapping]
             raise AnswerError(f"答案不完整：扫描到 {len(valid_items)} 道选择题，仅匹配到 {len(mapping)} 个有效答案，缺少题号 {missing[:20]}")
-        target_dir = Path(paper_dir) if paper_dir else self.latest_paper_dir()
-        if not target_dir.is_dir():
-            raise AnswerError(f"落盘目录不存在: {target_dir}")
+        # File tracking is useful for verification/mapping, but it must never
+        # block clicking answers.  New TTLX clients may use another directory
+        # layout (or no per-answer files at all); degrade to click-only mode
+        # and say so instead of failing before the first click.
+        target_error = ""
+        target_dir: Path | None = None
+        if paper_dir:
+            candidate = Path(paper_dir)
+            if candidate.is_dir():
+                target_dir = candidate
+            else:
+                target_error = f"落盘目录不存在: {candidate}"
+        else:
+            try:
+                target_dir = self.latest_paper_dir()
+            except AutomationError as exc:
+                target_error = str(exc)
         hwnd = self.require_window()["hwnd"]
         initial_state = self.read_state(hwnd)
         if initial_state.get("review_page"):
@@ -968,7 +1040,7 @@ class TTLXClient:
                 st0 = self.read_state(hwnd)
                 at_first = norm(st0["stem"]) == first_key
         if progress_cb:
-            progress_cb({"phase": "answer", "event": "at_first", "ok": at_first, "paper_dir": str(target_dir), "head": re.sub(r"\s+", " ", st0["stem"])[:60]})
+            progress_cb({"phase": "answer", "event": "at_first", "ok": at_first, "paper_dir": str(target_dir) if target_dir else "", "head": re.sub(r"\s+", " ", st0["stem"])[:60]})
         if not at_first:
             raise AnswerError("点击题号 1 后未能归位到第 1 题，已中止作答以避免误点")
 
@@ -1034,11 +1106,11 @@ class TTLXClient:
                     self.press_key(VK_F2)
                     time.sleep(delay / 1000.0)
                 continue
-            before_snap = self.snapshot(target_dir)
+            before_snap = self.snapshot(target_dir) if target_dir is not None else None
             op = st["ops"][idx]
             self.click_at(op["x"] + op["w"] // 2, op["y"] + op["h"] // 2)
             time.sleep(wait / 1000.0)
-            changed = self.diff_before(target_dir, before_snap)
+            changed = self.diff_before(target_dir, before_snap) if target_dir is not None and before_snap is not None else []
             file = ""
             if changed:
                 now_snap = self.snapshot(target_dir)
@@ -1061,7 +1133,9 @@ class TTLXClient:
                 self.press_key(VK_F2)
                 time.sleep(delay / 1000.0)
         return {
-            "paper_dir": str(target_dir),
+            "paper_dir": str(target_dir) if target_dir is not None else "",
+            "tracking_available": target_dir is not None,
+            "tracking_error": target_error,
             "entries": entries,
             "mapped": len(mapping),
             "handled": len(handled),

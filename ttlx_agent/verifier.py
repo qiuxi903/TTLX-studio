@@ -91,7 +91,12 @@ def verify_with_log(
         "saved_count": len(saved),
         "paper_dir": paper_dir,
         "saved_error": saved_error,
-        "message": ("全部一致，落盘校验通过" if all_ok else f"校验未完全通过：{verified}/{total} 题已确认一致"),
+        "message": (
+            "全部一致，落盘校验通过" if all_ok
+            else "已点击全部题目，但未能回读到落盘答案，无法校验（请以客户端界面为准）"
+            if counts.get("unverified_no_write") == total and total > 0
+            else f"校验未完全通过：{verified}/{total} 题已确认一致"
+        ),
     }
 
 
@@ -138,4 +143,3 @@ def verify_approximate(
         "saved_error": "",
         "message": "没有找到点击映射日志，已退回按落盘时间顺序近似校验（结果仅供参考）",
     }
-

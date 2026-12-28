@@ -88,6 +88,7 @@ class Agent:
             self.bank = None
             self.bank_error = str(exc)
         self.questions = QuestionStore()
+        self._wlks_ai_plan: dict[str, Any] | None = None
         if self.bank is not None:
             self.questions.sync_choice_from_bank(self.bank.data)
         self.ai_backfill: dict[str, Any] = {}
@@ -435,6 +436,7 @@ class Agent:
             record = wlks_module.read_and_collect(self.questions)
         except wlks_module.WlksError as exc:
             raise AgentError(str(exc)) from exc
+        self._wlks_ai_plan = None
         self.emit("questions_updated", self.questions.stats())
         self.emit("wlks_question", {"id": record["id"], "title": record["title"], "tasks": len(record.get("tasks") or []), "answer_folder": record.get("answer_folder") or "", "guide_available": record.get("guide_available", False)})
         return record
@@ -473,14 +475,25 @@ class Agent:
             schema = wlks_module.get_schema_text(self.config, record)
         except Exception as exc:
             schema = f"（读取数据库结构失败：{exc}）"
-        system = "你是一位耐心、严谨的 MySQL 实训老师，擅长把实操题拆成可执行步骤并讲清原理。请用中文回答，只输出 Markdown。"
+        self._wlks_ai_plan = None
+        system = (
+            "你是一位耐心、严谨的 MySQL 实训老师，擅长把实操题拆成可执行步骤并讲清原理。"
+            "你只输出一个合法 JSON 对象，不输出 Markdown 代码围栏，不输出 JSON 以外的任何文字。"
+        )
         user = (
-            "下面是一道 MySQL 实操练习题，以及当前练习数据库的结构。请给出逐步参考解答：\n"
-            "1. 先用一句话说明整体思路；\n"
-            "2. 按题号逐步给出可执行 SQL（用 ```sql 代码块），并解释关键语法和容易出错的地方；\n"
-            "3. 需要保存查询语句到文件的题目，明确写出应保存的文件名和内容；\n"
-            "4. 对触发器、存储过程解释每个参数、OLD/NOW()、INTO 输出参数等要点；\n"
-            "5. 最后给出自检方法。不要省略任何一题。\n\n"
+            "下面是一道 MySQL 实操练习题，以及当前练习数据库的结构。请给出完整的逐步参考解答，"
+            "并同时给出可以被程序一键执行的最终操作清单。\n\n"
+            "请严格输出如下 JSON（字段名必须一致）：\n"
+            '{"markdown":"给学生看的完整 Markdown 分步解析","steps":[{"no":1,"title":"...","sql":["..."],"file":null,"content":null}]}\n\n'
+            "要求：\n"
+            "1. markdown 是给学生看的完整 Markdown 分步解析，按题号逐步说明并给出 SQL，不要省略任何一题。\n"
+            "2. steps 按题号顺序给出每道题真正要执行的最终操作。\n"
+            "3. sql 是需要在当前练习数据库执行的最终 SQL 语句字符串数组；不要放连接命令、USE、SHOW、DESC、"
+            "SELECT 验证查询或解释。SQL 必须可单独执行，TRIGGER/存储过程写成一个完整 CREATE 语句，不要使用 DELIMITER。\n"
+            "4. 如果题目要求把查询语句保存到文件，file 只填文件名（例如 tj11.txt），content 填要写入文件的完整内容；"
+            "不要包含文件夹路径。\n"
+            "5. 同一道题如果既需要执行 SQL 又需要写文件，可以同时给 sql、file、content；不需要写的字段为 null 或 []。\n"
+            "6. 只输出合法 JSON，字符串内换行用 \\n 转义，不要输出多余文字。\n\n"
             f"【题目】\n{record.get('stem') or ''}\n\n【当前数据库结构】\n{schema}\n"
         )
         analysis_settings = dict(self.config.ai)
@@ -499,12 +512,26 @@ class Agent:
         except AIError as exc:
             raise AgentError(str(exc)) from exc
         truncated = bool(meta.get("truncated"))
-        markdown = content
-        if truncated:
-            markdown = content.rstrip() + (
-                "\n\n> 注意：AI 输出达到本次额度上限，以上解析可能不完整。"
-                "可改用非推理模型，或稍后重试。"
-            )
+        try:
+            if truncated:
+                raise wlks_module.WlksError("AI 输出达到上限，可执行方案不完整")
+            parsed = wlks_module.normalize_ai_plan(content)
+        except wlks_module.WlksError as exc:
+            parsed = None
+            plan_error = str(exc)
+        else:
+            plan_error = ""
+        if parsed:
+            markdown = parsed.get("markdown") or "（AI 未返回文字解析，仅返回了可执行步骤）"
+            steps = parsed["steps"]
+            self._wlks_ai_plan = {"question_id": record.get("id"), "steps": steps}
+        else:
+            steps = []
+            markdown = content.rstrip()
+            if truncated:
+                markdown += "\n\n> 注意：AI 输出达到本次额度上限，以上解析可能不完整。可改用非推理模型，或稍后重试。"
+            elif plan_error:
+                markdown += "\n\n> 未能从 AI 返回内容中提取可执行步骤：" + plan_error
         return {
             "ok": True,
             "markdown": markdown,
@@ -512,7 +539,30 @@ class Agent:
             "latency_ms": meta.get("latency_ms"),
             "truncated": truncated,
             "max_tokens": meta.get("max_tokens"),
+            "apply_ready": bool(parsed),
+            "plan_steps": len(steps),
+            "plan_error": plan_error,
+            "plan_summary": [
+                {"no": s["no"], "title": s["title"], "sql_count": len(s.get("sql") or []), "file": s.get("file")}
+                for s in steps
+            ],
         }
+
+    def wlks_ai_apply(self, question_id: str | None = None, confirm: bool = False) -> dict[str, Any]:
+        record = self._practical_record(question_id)
+        if not record:
+            raise AgentError("还没有收集到 MySQL 实操题，请先点击「读取当前题目」")
+        plan = self._wlks_ai_plan
+        if not plan or plan.get("question_id") != record.get("id"):
+            raise AgentError("还没有可写入的 AI 方案，请先点击「AI 解析（需联网）」")
+        try:
+            result = wlks_module.apply_ai_plan(
+                self.questions, self.config, record.get("id"), plan.get("steps") or [], confirm=confirm,
+            )
+        except wlks_module.WlksError as exc:
+            raise AgentError(str(exc)) from exc
+        self.emit("wlks_ai_apply_result", result)
+        return result
 
     def list_runs(self, limit: int = 20) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []

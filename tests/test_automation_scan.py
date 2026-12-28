@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ttlx_agent.automation import CancelledError, ReviewPageError, TTLXClient, VK_F2
+from ttlx_agent.automation import AutomationError, CancelledError, ReviewPageError, TTLXClient, VK_F2
 from ttlx_agent.normalize import valid_choice
 
 
@@ -136,12 +136,13 @@ class FakeScreenClient(TTLXClient):
                 self.index = int(idx)
             return
         # Option click in a real client writes an answer record to disk.
-        if self.paper_dir is not None and self.index < len(self.questions):
+        if self.index < len(self.questions):
             opts = self.questions[self.index]["options"]
             for i, top in enumerate(range(300, 300 + len(opts) * 42, 42)):
                 if top <= y < top + 34:
                     self.selected.append((self.index, i))
-                    (self.paper_dir / f"answer-{self.index + 1}-{len(self.selected)}.bin").write_bytes(b"fake")
+                    if self.paper_dir is not None:
+                        (self.paper_dir / f"answer-{self.index + 1}-{len(self.selected)}.bin").write_bytes(b"fake")
                     break
 
     def press_key(self, vk=VK_F2):
@@ -296,3 +297,16 @@ def test_answer_analysis_form_title_is_blocked_before_scan():
     with pytest.raises(ReviewPageError):
         client.scan(total=1)
     assert client.clicks == [] and client.keys == []
+
+
+def test_answer_still_clicks_when_no_answer_directory_can_be_found(tmp_path):
+    client = FakeScreenClient(SAMPLE_QUESTIONS, paper_dir=None)
+    def missing_dir():
+        raise AutomationError("没有找到答题落盘目录")
+    client.latest_paper_dir = missing_dir  # type: ignore[method-assign]
+    scan = [{"q": i + 1, "text": q["stem"], "options": q["options"], "settled": True} for i, q in enumerate(SAMPLE_QUESTIONS)]
+    result = client.answer(scan, {"1": "C", "2": "B", "3": "D"}, wait_ms=0, key_delay_ms=0)
+    assert result["completed"] and result["clicked"] == 3 and result["handled"] == 3
+    assert result["paper_dir"] == "" and result["tracking_available"] is False
+    assert result["tracking_error"]
+    assert client.selected == [(0, 2), (1, 1), (2, 3)]

@@ -119,6 +119,8 @@ class Bridge:
             return a.wlks_run_sql(str(params.get("sql") or ""), params.get("question_id") or None)
         if cmd == "wlks_ai_analyze":
             return a.wlks_ai_analyze(params.get("question_id") or None)
+        if cmd == "wlks_ai_apply":
+            return a.wlks_ai_apply(params.get("question_id") or None, bool(params.get("confirm", False)))
         raise AgentError(f"未知命令: {cmd}")
 
     def _worker(self) -> None:

@@ -2,6 +2,24 @@
 
 本项目遵循语义化版本。
 
+## [1.0.3] - 2026-12-28
+
+### 新增
+
+- **MySQL「AI 解析」支持一键写入**：AI 返回完整 Markdown 解析的同时给出结构化 `steps`（SQL + 答案文件）。解析成功后界面出现「一键写入 AI 方案」按钮，二次确认后执行 SQL、写入答案文件，并显示执行结果与文件回读详情。
+- **AI 方案写入安全**：未确认不会执行；只写当前题目的答题文件夹内的单个文件名（禁止路径）；原文件先备份为 `.bak-时间戳`；SQL 在练习 MySQL 中以当前数据库执行；失败时精确停止并报告步骤。
+- **AI 解析提示改进**：解析中若输出被截断或不是合法 JSON 方案，仍显示文字解析并提示无法提取可执行步骤。
+- **新版客户端落盘目录识别**：自动识别 `C:\\TTLX\\TTLXExam\\<guid>\\<paper>` 与 `C:\\TTLX\\TTLXExercise\\<guid>\\<date>\\<paper>` 嵌套结构（如 `4948-7270`、`QQ1400-5487`），兼容旧版 `C:\\ProgramData\\TTLXData\\Exercise`；找不到落盘目录时仍继续点击填入（仅标记无法回读校验）。
+
+### 验证
+
+- WLKS 定向测试 8 passed, 1 skipped；全量 Python 测试 70 passed, 3 skipped, 1 项既有 `test_real_native_suspend_and_resume_on_dummy_process` 失败（与本版无关）。
+- 真实网关结构化解析探测：返回 4739 字符合法 JSON，包含 2583 字符 Markdown 与 9 个可执行步骤（7 条 SQL、2 个答案文件 tj11.txt / tj12.txt）。
+- 新增测试覆盖结构化方案解析、`apply_ai_plan`（确认、SQL 顺序、文件写入、备份、回读校验）及 Agent 缓存方案与确认执行。
+- Rust `cargo build --release --locked` 成功。
+
+[1.0.3]: https://github.com/qiuxi903/TTLX-studio/releases/tag/v1.0.3
+
 ## [1.0.2] - 2026-12-27
 
 ### 修复

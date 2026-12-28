@@ -9,6 +9,9 @@ impl TtlxApp {
         let mut do_refresh = false;
         let mut do_read = false;
         let mut do_ai = false;
+        let mut do_ai_begin_apply = false;
+        let mut do_ai_apply = false;
+        let mut do_ai_cancel_apply = false;
         let mut do_begin_apply = false;
         let mut do_apply = false;
         let mut do_cancel_apply = false;
@@ -32,6 +35,11 @@ impl TtlxApp {
             let confirm = self.wlks_apply_confirm;
             let loading = self.wlks_loading;
             let ai_running = self.wlks_ai_running;
+            let ai_apply_ready = self.wlks_ai_apply_ready;
+            let ai_apply_confirm = self.wlks_ai_apply_confirm;
+            let ai_applying = self.wlks_ai_applying;
+            let ai_plan_steps = self.wlks_ai_plan_steps;
+            let ai_apply_result = self.wlks_ai_apply_result.clone();
             let ai_ready = self.status.as_ref().map(|s| s.ai.ready).unwrap_or(false);
             let sql_running = self.wlks_sql_running;
             let sql_output = self.wlks_sql_output.clone();
@@ -177,7 +185,19 @@ impl TtlxApp {
                         if !self.wlks_ai_model.is_empty() {
                             chip(ui, &self.wlks_ai_model, CYAN);
                         }
+                        if ai_apply_ready {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_enabled_ui(!ai_applying, |ui| {
+                                    if l_primary_btn(ui, if ai_applying { "AI 方案写入中…" } else { "一键写入 AI 方案" }, ACCENT, 168.0).clicked() {
+                                        do_ai_begin_apply = true;
+                                    }
+                                });
+                            });
+                        }
                     });
+                    if ai_apply_ready {
+                        ui.label(RichText::new(format!("AI 已生成可执行方案：共 {} 步。点击右上角可先确认、再写入练习数据库与答题文件（原文件先备份）。", ai_plan_steps)).size(12.0).color(TEXT_SOFT));
+                    }
                     ui.add_space(6.0);
                     soft_frame().show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
@@ -185,6 +205,58 @@ impl TtlxApp {
                             ui.add(egui::Label::new(RichText::new(&self.wlks_ai_markdown).size(12.5).color(TEXT_SOFT)).wrap());
                         });
                     });
+                    if ai_apply_confirm {
+                        ui.add_space(8.0);
+                        tinted_frame(AMBER_SOFT, AMBER_SOFT_BORDER).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(RichText::new("确认执行 AI 方案并写回？").size(14.0).strong().color(AMBER));
+                            ui.add_space(3.0);
+                            ui.label(RichText::new(format!("将按 AI 方案执行 {} 步：在当前练习数据库执行 SQL，并把答案文件写入答题文件夹。", ai_plan_steps)).size(12.2).color(TEXT_SOFT));
+                            ui.label(RichText::new("原答题文件会先备份为 .bak-时间戳；数据库操作会立即提交。AI 生成内容可能有误，请确认后再执行。").size(12.2).color(TEXT_SOFT));
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if l_primary_btn(ui, "确认执行 AI 方案", ACCENT, 168.0).clicked() {
+                                    do_ai_apply = true;
+                                }
+                                if l_secondary_btn(ui, "取消", 84.0).clicked() {
+                                    do_ai_cancel_apply = true;
+                                }
+                            });
+                        });
+                    }
+                    if let Some(res) = &ai_apply_result {
+                        ui.add_space(8.0);
+                        let (fill, border, accent) = if res.ok { (GREEN_SOFT, GREEN_SOFT_BORDER, GREEN) } else { (AMBER_SOFT, AMBER_SOFT_BORDER, AMBER) };
+                        tinted_frame(fill, border).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(RichText::new(if res.ok { "√ AI 方案写入完成" } else { "! AI 方案写入未完全成功" }).size(13.8).strong().color(accent));
+                            ui.label(RichText::new(&res.message).size(12.2).color(TEXT_SOFT));
+                            if !res.ok {
+                                for step in &res.results {
+                                    if !step.ok {
+                                        ui.label(RichText::new(format!("第 {} 步 · {}：{}", step.no, step.title, step.detail)).size(12.0).color(RED));
+                                    }
+                                }
+                            }
+                            if let Some(v) = &res.verification {
+                                ui.add_space(2.0);
+                                egui::CollapsingHeader::new(RichText::new(format!("查看执行详情 · {}/{} 项通过", v.checks.iter().filter(|c| c.ok).count(), v.checks.len())).size(12.0).color(accent))
+                                    .id_source("wlks_ai_apply_verify_light")
+                                    .default_open(!res.ok)
+                                    .show(ui, |ui| {
+                                        for c in &v.checks {
+                                            ui.horizontal(|ui| {
+                                                ui.label(RichText::new(if c.ok { "√" } else { "×" }).size(12.0).color(if c.ok { GREEN } else { RED }));
+                                                ui.label(RichText::new(&c.name).size(12.0).color(TEXT_SOFT));
+                                                if !c.ok && !c.detail.is_empty() {
+                                                    ui.label(RichText::new(&c.detail).size(11.0).color(FAINT));
+                                                }
+                                            });
+                                        }
+                                    });
+                            }
+                        });
+                    }
                 });
                 ui.add_space(12.0);
             }
@@ -391,6 +463,15 @@ impl TtlxApp {
         }
         if do_ai {
             self.wlks_ai_analyze();
+        }
+        if do_ai_begin_apply {
+            self.wlks_ai_begin_apply();
+        }
+        if do_ai_apply {
+            self.wlks_ai_do_apply();
+        }
+        if do_ai_cancel_apply {
+            self.wlks_ai_apply_confirm = false;
         }
         if do_begin_apply {
             self.wlks_begin_apply();

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from pathlib import Path
@@ -111,13 +112,18 @@ def test_wlks_ai_analysis_uses_large_token_budget_and_long_timeout(tmp_path, mon
         calls["messages"] = messages
         calls["settings"] = dict(settings)
         calls["max_tokens"] = max_tokens
-        return "## 解析\n\n```sql\nSELECT 1;\n```", {"model": "mock", "latency_ms": 123, "max_tokens": max_tokens}
+        return json.dumps({
+            "markdown": "## 解析\n\n```sql\nSELECT 1;\n```",
+            "steps": [{"no": 1, "title": "合成步骤", "sql": ["SELECT 1"], "file": None, "content": None}],
+        }, ensure_ascii=False), {"model": "mock", "latency_ms": 123, "max_tokens": max_tokens}
 
     monkeypatch.setattr(agent_module.ai_module, "chat_completion", fake_chat)
     monkeypatch.setattr(agent_module.wlks_module, "get_schema_text", lambda config, rec: "CREATE TABLE t_driver (id INT);")
     result = agent.wlks_ai_analyze(record["id"])
 
     assert result["ok"] is True and result["truncated"] is False
+    assert result["apply_ready"] is True and result["plan_steps"] == 1
+    assert result["plan_summary"][0]["sql_count"] == 1
     assert "SELECT 1" in result["markdown"]
     assert calls["max_tokens"] == WLKS_ANALYSIS_MAX_TOKENS >= 16384
     assert calls["settings"]["timeout"] >= WLKS_ANALYSIS_TIMEOUT_SECONDS >= 240.0
@@ -145,7 +151,109 @@ def test_wlks_ai_analysis_marks_truncated_partial_output(tmp_path, monkeypatch):
     )
     result = agent.wlks_ai_analyze(record["id"])
     assert result["ok"] is True and result["truncated"] is True
+    assert result["apply_ready"] is False and result["plan_error"]
     assert "只写了一半" in result["markdown"] and "可能不完整" in result["markdown"]
+
+
+def test_ai_plan_parser_accepts_fenced_json_and_drops_empty_steps():
+    from ttlx_agent.wlks import normalize_ai_plan
+    raw = "```json\n" + json.dumps({
+        "markdown": "解析",
+        "steps": [
+            {"no": 2, "title": "写文件", "sql": [], "file": "tj11.txt", "content": "SELECT 1;\n"},
+            {"no": 1, "title": "改数据", "sql": ["UPDATE t SET x=1;"], "file": None, "content": None},
+            {"no": 3, "title": "只有说明", "sql": [], "file": None, "content": None},
+        ],
+    }, ensure_ascii=False) + "\n```"
+    plan = normalize_ai_plan(raw)
+    assert [s["no"] for s in plan["steps"]] == [1, 2]
+    assert plan["steps"][1]["file"] == "tj11.txt" and plan["steps"][1]["sql"] == []
+    assert plan["markdown"] == "解析"
+
+
+def test_apply_ai_plan_executes_sql_writes_files_and_backs_up(tmp_path, monkeypatch):
+    from ttlx_agent import wlks as wlks_module
+    from ttlx_agent.questions import QuestionStore
+
+    folder = tmp_path / "answer"
+    folder.mkdir()
+    (folder / "tj11.txt").write_text("old content", encoding="utf-8")
+    record = parse_question(SAMPLE)
+    record["answer_folder"] = str(folder)
+    store = QuestionStore(tmp_path / "questions.json")
+    store.upsert(record)
+    steps = [
+        {"no": 1, "title": "更新", "sql": ["UPDATE t SET x=1", "UPDATE t SET x=2"], "file": None, "content": None},
+        {"no": 2, "title": "查询文件", "sql": [], "file": "tj11.txt", "content": "SELECT 11;\n"},
+        {"no": 3, "title": "SQL+文件", "sql": ["SELECT 1"], "file": "tj12.txt", "content": "SELECT 12;\n"},
+    ]
+    executed = []
+    class Cursor:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, sql): executed.append(sql)
+    class Conn:
+        closed = False
+        def cursor(self): return Cursor()
+        def close(self): self.closed = True
+    conn = Conn()
+    monkeypatch.setattr(wlks_module, "_connect", lambda config, record: (conn, 3306))
+    with pytest.raises(wlks_module.WlksError):
+        wlks_module.apply_ai_plan(store, {}, record["id"], steps, confirm=False)
+    assert executed == [] and (folder / "tj11.txt").read_text(encoding="utf-8") == "old content"
+    res = wlks_module.apply_ai_plan(store, {}, record["id"], steps, confirm=True)
+    assert res["ok"] is True and len(res["results"]) == 3
+    assert executed == ["UPDATE t SET x=1", "UPDATE t SET x=2", "SELECT 1"]
+    assert (folder / "tj11.txt").read_text(encoding="utf-8") == "SELECT 11;\n"
+    assert (folder / "tj12.txt").read_text(encoding="utf-8") == "SELECT 12;\n"
+    assert conn.closed is True
+    backup = next(p for p in folder.iterdir() if p.name.startswith("tj11.txt.bak-"))
+    assert backup.read_text(encoding="utf-8") == "old content"
+    assert res["verification"]["ok"] is True and res["verification"]["checks"]
+
+
+def test_agent_caches_ai_plan_and_applies_it_after_confirmation(tmp_path, monkeypatch):
+    from ttlx_agent.agent import Agent
+    from ttlx_agent import agent as agent_module
+    from ttlx_agent.config import Config
+
+    monkeypatch.setenv("TTLX_HOME", str(tmp_path))
+    monkeypatch.setenv("TTLX_LEGACY_DIR", str(tmp_path / "_no_legacy"))
+    folder = tmp_path / "answer"
+    folder.mkdir()
+    cfg = Config(tmp_path / "config.json")
+    cfg.data["ai"]["api_key"] = "test-key"
+    agent = Agent(config=cfg)
+    record = parse_question(SAMPLE)
+    record["answer_folder"] = str(folder)
+    agent.questions.upsert(record)
+    monkeypatch.setattr(agent_module.wlks_module, "get_schema_text", lambda config, rec: "")
+    monkeypatch.setattr(agent_module.ai_module, "chat_completion", lambda *a, **k: (
+        json.dumps({
+            "markdown": "## 说明",
+            "steps": [
+                {"no": 1, "title": "执行", "sql": ["UPDATE t SET v=1"], "file": None, "content": None},
+                {"no": 2, "title": "写文件", "sql": [], "file": "tj11.txt", "content": "SELECT 11;\n"},
+            ],
+        }, ensure_ascii=False),
+        {"model": "mock", "latency_ms": 1},
+    ))
+    executed = []
+    class Cursor:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, sql): executed.append(sql)
+    class Conn:
+        def cursor(self): return Cursor()
+        def close(self): pass
+    monkeypatch.setattr(agent_module.wlks_module, "_connect", lambda config, rec: (Conn(), 3306))
+    result = agent.wlks_ai_analyze(record["id"])
+    assert result["apply_ready"] and result["plan_steps"] == 2
+    with pytest.raises(Exception):
+        agent.wlks_ai_apply(record["id"], confirm=False)
+    out = agent.wlks_ai_apply(record["id"], confirm=True)
+    assert out["ok"] and executed == ["UPDATE t SET v=1"]
+    assert (folder / "tj11.txt").read_text(encoding="utf-8") == "SELECT 11;\n"
 
 
 def _mysql_config(database: str) -> dict:

@@ -37,7 +37,7 @@ def test_bridge_ping_status_and_shutdown(tmp_path):
     assert any(e["event"] == "ready" for e in events)
     assert responses[1]["ok"] and responses[1]["data"]["pong"] is True
     st = responses[2]["data"]
-    assert responses[2]["ok"] and st["version"] == "1.0.2"
+    assert responses[2]["ok"] and st["version"] == "1.0.3"
     assert st["bank"]["stats"]["questions"] == 0
     assert isinstance(st["client"]["installed"], bool)
     bank = responses[3]["data"]
