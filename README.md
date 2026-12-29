@@ -6,8 +6,8 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ## 当前版本
 
-- **v1.1.1** · MySQL 实操适配 TTLX，并确保触发器 / 存储过程 / 数据真正执行保存到数据库
-- 发行说明：[docs/release-notes-v1.1.1.md](docs/release-notes-v1.1.1.md)
+- **v1.2.0** · Windows x64 便携包内置 Python 3.12.10 运行时，无需安装 Python / pip / 测试环境；继续包含 TTLX MySQL 适配与数据库双写
+- 发行说明：[docs/release-notes-v1.2.0.md](docs/release-notes-v1.2.0.md)
 - 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
 
 ### 从空白数据开始
@@ -37,12 +37,14 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 从 [Releases](https://github.com/qiuxi903/TTLX-studio/releases) 下载 Windows 版本压缩包，解压后保留整个文件夹并运行 `bin\ttlx-studio.exe`。
 
+> **v1.2.0 起的便携包**在程序根目录内置 `python\python.exe`（官方 Python 3.12.10 embed-amd64）和 `ttlx_agent\`，因此干净的 Windows x64 电脑不需要另装 Python、pip 或任何测试环境。必须解压**整个** ZIP，不能只拿 exe；详细说明见 [docs/portable.md](docs/portable.md)。
+
 **运行环境**
 
 | 项目 | 要求 |
 | --- | --- |
 | 系统 | Windows 10 / 11（64 位） |
-| Python | 3.10+，需在 `PATH` 中可找到（`python`） |
+| Python | **便携发行包已内置 Python 3.12.10，无需安装，也不依赖系统 PATH**；仅从源码运行或使用普通源码包时才需要自备 Python 3.10+ |
 | Python 依赖 | **无需安装**。`comtypes 1.5.1` 与 `PyMySQL 1.2.4` 已随项目内置在 `ttlx_agent\_vendor\`，并保留各自许可证 |
 | 练习客户端 | 可选。自动读取 / 作答需要已安装并登录对应练习客户端，进入一份可重答的单选题练习卷 |
 | 落盘回读 | 可选。需要系统 32 位 Windows PowerShell 与客户端自带的 `TTLX.Model.dll` |
@@ -52,6 +54,12 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ```powershell
 python -S -m ttlx_agent status    # -S 禁用 site-packages，验证不依赖外部 pip 包
+```
+
+便携包内在没有系统 Python 的机器上可直接用自带解释器自检：
+
+```powershell
+.\python\python.exe -S -m ttlx_agent status
 ```
 
 ## 首次使用

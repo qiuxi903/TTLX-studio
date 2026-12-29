@@ -10,7 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const APP_TITLE: &str = "TTLX Studio · 智能练习助手";
-const APP_VERSION: &str = "1.1.1";
+const APP_VERSION: &str = "1.2.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {

@@ -183,5 +183,7 @@ pub fn spawn_agent(root: &Path) -> Result<(AgentProcess, Receiver<BridgeMsg>), S
             }
         }
     }
-    Err(format!("无法启动 Python Agent（{last_err}）。请确认已安装 Python 3.10+ 并安装 requirements.txt 中的依赖。"))
+    Err(format!(
+        "无法启动 Python Agent（{last_err}）。请确认完整解压了便携包：应包含 python\\python.exe、ttlx_agent\\ 和 bin\\ttlx-studio.exe；若直接运行源码，请安装 Python 3.10+。"
+    ))
 }

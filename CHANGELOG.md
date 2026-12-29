@@ -2,6 +2,25 @@
 
 本项目遵循语义化版本。
 
+## [1.2.0] - 2026-12-29
+
+### 新增
+
+- **无需安装 Python 的 Windows x64 便携发行包**：在程序根目录内置官方 CPython 3.12.10 `embed-amd64`（`python\python.exe`、标准库、DLL 与许可证）。启动器优先使用包内解释器，不再依赖系统 Python / PATH / pip / 测试目录；在不含任何系统 Python 的干净设备上解压整个 ZIP 即可运行。
+- **嵌入式 Python 路径配置**：打包时自动修改 `python312._pth`，加入 `..` 让包内解释器找到同级 `ttlx_agent` 与已 vendored 的 `comtypes` / `PyMySQL`；启动器继续兼容 `TTLX_PYTHON`、系统 Python 与 `py -3` 回退。
+- **可复现打包脚本 `scripts/build_portable.py`**：校验官方运行时 SHA-256、安全解压、配置 `.pth`、用仅含内置运行时的环境做导入探测；仅复制程序/文档/测试源码和空白 `data\README.md`，拒绝打包 `data\*.json` / `runs\`，生成 `PORTABLE-MANIFEST.json`（逐文件 SHA-256）。
+- **包内说明**：`README-PORTABLE.txt`、`docs/portable.md`、`docs/release-notes-v1.2.0.md`，写明必须整包解压、空白题库的正常首次状态、迁移数据时不要泄露明文 API Key。
+- **启动诊断**：无法启动 Agent 时提示确认 `python\python.exe`、`ttlx_agent\`、`bin\ttlx-studio.exe` 均完整；避免只有系统 Python 缺失时只给出模糊错误。
+- 保留 v1.1.0 TTLX MySQL 读题适配和 v1.1.1 数据库双写 / 触发器 / 存储过程强制回读校验。
+
+### 验证
+
+- 在清空 Python 的 PATH / PYTHONPATH 的隔离解压目录：包内 `python\python.exe -S -m ttlx_agent status` 输出 Python 3.12.10 / Agent v1.2.0，空数据目录首次运行自动建立空题库。
+- 从隔离解压目录启动 `bin\ttlx-studio.exe`，子进程实际使用包内 `python\python.exe`，`data\bridge.log` 记录 `version=1.2.0`；窗口正常启动、关闭。
+- Python 全量回归测试（Python 3.14，2026-12-29）：**80 passed, 3 skipped**；Rust `cargo build --release --locked` 成功。详见发布说明与对话记录。
+
+[1.2.0]: https://github.com/qiuxi903/TTLX-studio/releases/tag/v1.2.0
+
 ## [1.1.1] - 2026-12-29
 
 ### 修复

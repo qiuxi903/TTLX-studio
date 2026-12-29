@@ -11,6 +11,9 @@ venv/
 # Rust build output
 rust-ui/target/
 
+# Optional local runtime supplied by the portable packager (not source)
+python/
+
 # Local runtime data — never commit API keys, question banks, caches or runs
 data/*
 !data/README.md
