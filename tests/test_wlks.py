@@ -495,6 +495,93 @@ def test_agent_caches_ai_plan_and_applies_it_after_confirmation(tmp_path, monkey
     assert (folder / "tj11.txt").read_text(encoding="utf-8") == "SELECT 11;\n"
 
 
+def test_agent_saves_mysql_answer_and_reuses_it_offline(tmp_path, monkeypatch):
+    from ttlx_agent.agent import Agent
+    from ttlx_agent import agent as agent_module
+    from ttlx_agent.config import Config
+
+    monkeypatch.setenv("TTLX_HOME", str(tmp_path))
+    monkeypatch.setenv("TTLX_LEGACY_DIR", str(tmp_path / "_no_legacy"))
+    cfg = Config(tmp_path / "config.json")
+    cfg.data["ai"]["api_key"] = "test-key"
+    agent = Agent(config=cfg)
+    record = parse_question(TTLX_TITLE + TTLX_QUESTION, client="ttlx")
+    agent.questions.upsert(record)
+    steps = [
+        {"no": i, "title": f"步骤{i}", "sql": [f"UPDATE t SET x={i}"], "file": None, "content": None}
+        for i in range(1, 10)
+    ]
+    monkeypatch.setattr(agent_module.wlks_module, "get_schema_text", lambda config, rec: "")
+    monkeypatch.setattr(agent_module.ai_module, "chat_completion", lambda *a, **k: (
+        json.dumps({"markdown": "## 第 1 题 · 示例\n\n已保存的离线解析 `SQL`。", "steps": steps}, ensure_ascii=False),
+        {"model": "mock-model", "latency_ms": 1234, "max_tokens": 16384},
+    ))
+    result = agent.wlks_ai_analyze(record["id"])
+    assert result["apply_ready"] and result["answer_saved"] is True and result["saved_at"]
+    saved = agent.questions.get(record["id"])
+    answer = saved["mysql_answer"]
+    assert answer["plan_ready"] is True and answer["truncated"] is False
+    assert answer["markdown"].startswith("## 第 1 题") and len(answer["steps"]) == 9
+    assert answer["model"] == "mock-model" and answer["latency_ms"] == 1234 and answer["generated_at"]
+    assert agent.questions.stats()["mysql_answered"] == 1
+
+    # Simulate a fresh app session with no API key.  The same question comes
+    # back with a new answer-folder GUID, is merged into the stored record,
+    # and must keep the saved AI answer/steps.
+    cfg2 = Config(tmp_path / "config.json")
+    assert cfg2.ai_ready() is False
+    offline = Agent(config=cfg2)
+    new_text = TTLX_TITLE.replace("QQ0000-0001", "QQ8888-8888") + TTLX_QUESTION
+    monkeypatch.setattr(
+        agent_module.wlks_module, "read_current_text",
+        lambda config=None: {"client": "ttlx", "process": "TTStuentExam.exe", "text": new_text},
+    )
+    rec = offline.wlks_read_question()
+    assert rec["id"] == record["id"] and rec["mysql_answer"]["plan_ready"] is True
+    assert len(rec["mysql_answer"]["steps"]) == 9
+    guide = offline.wlks_guide(rec["id"])
+    assert guide["available"] is False and "应用题库答案" in guide["message"]
+
+    # Even after losing the in-memory plan, apply must reuse the bank answer
+    # without calling AI.
+    offline._wlks_ai_plan = None
+    executed: list[str] = []
+    class Cursor:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, sql): executed.append(sql)
+    class Conn:
+        def cursor(self): return Cursor()
+        def close(self): pass
+    monkeypatch.setattr(agent_module.wlks_module, "_connect", lambda config, rec: (Conn(), 3306))
+
+    def ai_must_not_run(*args, **kwargs):
+        raise AssertionError("saved MySQL answer must not call AI again")
+
+    monkeypatch.setattr(agent_module.ai_module, "chat_completion", ai_must_not_run)
+    out = offline.wlks_ai_apply(rec["id"], confirm=True)
+    assert out["ok"] is True and out["from_bank"] is True
+    assert executed == [f"UPDATE t SET x={i}" for i in range(1, 10)]
+
+
+def test_invalid_ai_result_does_not_overwrite_saved_mysql_answer(tmp_path, monkeypatch):
+    from ttlx_agent import wlks as wm
+
+    store = QuestionStore(tmp_path / "questions.json")
+    record = parse_question(TTLX_TITLE + TTLX_QUESTION, client="ttlx")
+    store.upsert(record)
+    saved = wm.save_ai_answer(
+        store, record["id"], markdown="good old answer",
+        steps=[{"no": 1, "title": "ok", "sql": ["UPDATE t SET x=1"], "file": None, "content": None}],
+        model="mock", latency_ms=10,
+    )
+    before = store.get(record["id"])["mysql_answer"]
+    assert before == saved["answer"]
+    with pytest.raises(WlksError, match="未保存"):
+        wm.save_ai_answer(store, record["id"], markdown="broken", steps=[], truncated=True)
+    assert store.get(record["id"])["mysql_answer"] == before
+
+
 def test_normalize_ai_plan_promotes_sql_files_and_replaces_divergent_sql():
     from ttlx_agent.wlks import normalize_ai_plan
 

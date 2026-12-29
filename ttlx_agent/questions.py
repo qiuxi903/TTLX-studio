@@ -298,6 +298,12 @@ class QuestionStore:
                     merged["sources"] = list(dict.fromkeys((existing.get("sources") or []) + (item.get("sources") or [])))
                     if existing.get("collected_at") and not merged.get("first_collected_at"):
                         merged["first_collected_at"] = existing.get("first_collected_at") or existing.get("collected_at")
+                    # A re-read of the same practical question supplies fresh
+                    # stem/tasks but not the saved answer.  Keep the cached
+                    # AI solution (markdown + executable steps) for offline
+                    # reuse, just like a choice question keeps its answer.
+                    if merged.get("mysql_answer") is None and existing.get("mysql_answer") is not None:
+                        merged["mysql_answer"] = existing.get("mysql_answer")
                     # A re-collected question is the most recent one: move it
                     # to the front instead of leaving it buried at its old
                     # index (which made status inspect an older, unrelated
@@ -327,6 +333,13 @@ class QuestionStore:
             "total": len(items),
             "choice": len(choice),
             "mysql_practical": len(practical),
+            "mysql_answered": sum(
+                1 for it in practical
+                if it.get("guide_available")
+                or isinstance(it.get("mysql_answer"), dict)
+                and it["mysql_answer"].get("plan_ready")
+                and it["mysql_answer"].get("steps")
+            ),
             "explained": explained,
             "unique_stems": len({it.get("stem_key") for it in choice if it.get("stem_key")}),
             "ai_learned": sum(1 for it in choice if it.get("origin") == AI_ORIGIN),

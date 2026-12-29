@@ -5,6 +5,26 @@
 // optional AI explanation needs the network; everything else runs locally.
 
 impl TtlxApp {
+    /// Load a MySQL solution saved in the local question bank so the same
+    /// question can be reviewed / applied offline without calling AI again.
+    fn load_saved_mysql_answer(&mut self, q: &FlatQuestion) -> bool {
+        if let Some(ans) = q.mysql_answer.as_ref() {
+            if ans.plan_ready && !ans.truncated && !ans.steps.is_empty() {
+                self.wlks_ai_markdown = ans.markdown.clone();
+                self.wlks_ai_model = ans.model.clone();
+                self.wlks_ai_latency_ms = ans.latency_ms;
+                self.wlks_ai_plan_steps = ans.steps.len();
+                self.wlks_ai_apply_ready = true;
+                self.wlks_ai_apply_confirm = false;
+                self.wlks_ai_apply_result = None;
+                self.wlks_ai_from_bank = true;
+                return true;
+            }
+        }
+        self.wlks_ai_from_bank = false;
+        false
+    }
+
     fn render_mysql_light(&mut self, ui: &mut egui::Ui) {
         let mut do_refresh = false;
         let mut do_read = false;
@@ -37,6 +57,7 @@ impl TtlxApp {
             let ai_running = self.wlks_ai_running;
             let ai_started = self.wlks_ai_started;
             let ai_latency_ms = self.wlks_ai_latency_ms;
+            let ai_from_bank = self.wlks_ai_from_bank;
             let ai_markdown = self.wlks_ai_markdown.clone();
             let ai_apply_ready = self.wlks_ai_apply_ready;
             let ai_apply_confirm = self.wlks_ai_apply_confirm;
@@ -152,10 +173,12 @@ impl TtlxApp {
                                 let ai_label = if ai_running {
                                     let secs = ai_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
                                     format!("AI 解析中… {secs}s")
+                                } else if ai_from_bank {
+                                    "重新 AI 解析（需联网）".to_string()
                                 } else {
                                     "AI 解析（需联网）".to_string()
                                 };
-                                if l_secondary_btn(ui, &ai_label, if ai_running { 172.0 } else { 152.0 }).clicked() {
+                                if l_secondary_btn(ui, &ai_label, if ai_running { 172.0 } else if ai_from_bank { 188.0 } else { 152.0 }).clicked() {
                                     do_ai = true;
                                 }
                             });
@@ -192,15 +215,15 @@ impl TtlxApp {
                 card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("AI 解析").size(15.0).strong().color(TEXT));
-                        chip(ui, "需联网", AMBER);
+                        ui.label(RichText::new(if ai_from_bank { "题库保存的 MySQL 解答" } else { "AI 解析" }).size(15.0).strong().color(TEXT));
+                        chip(ui, if ai_from_bank { "题库缓存 · 离线可套用" } else { "需联网" }, if ai_from_bank { GREEN } else { AMBER });
                         if !self.wlks_ai_model.is_empty() {
                             chip(ui, &self.wlks_ai_model, CYAN);
                         }
                         if ai_apply_ready {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add_enabled_ui(!ai_applying, |ui| {
-                                    if l_primary_btn(ui, if ai_applying { "AI 方案写入中…" } else { "一键写入 AI 方案" }, ACCENT, 168.0).clicked() {
+                                    if l_primary_btn(ui, if ai_applying { "方案写入中…" } else if ai_from_bank { "应用题库答案" } else { "一键写入 AI 方案" }, ACCENT, 168.0).clicked() {
                                         do_ai_begin_apply = true;
                                     }
                                 });
@@ -208,7 +231,11 @@ impl TtlxApp {
                         }
                     });
                     if ai_apply_ready {
-                        ui.label(RichText::new(format!("AI 已生成可执行方案：共 {} 步。点击右上角可先确认、再写入练习数据库与答题文件（原文件先备份）。", ai_plan_steps)).size(12.0).color(TEXT_SOFT));
+                        if ai_from_bank {
+                            ui.label(RichText::new(format!("这是题库已保存的可执行方案：共 {} 步（含数据库 SQL / 答案文件）。现在无需联网、无需重新调用 AI，点击右上角「应用题库答案」并确认即可写入（原文件先备份）。", ai_plan_steps)).size(12.0).color(TEXT_SOFT));
+                        } else {
+                            ui.label(RichText::new(format!("AI 已生成可执行方案：共 {} 步，并已保存到题库。点击右上角可先确认、再写入练习数据库与答题文件（原文件先备份）。", ai_plan_steps)).size(12.0).color(TEXT_SOFT));
+                        }
                     }
                     ui.add_space(6.0);
                     soft_frame().show(ui, |ui| {
@@ -221,13 +248,13 @@ impl TtlxApp {
                         ui.add_space(8.0);
                         tinted_frame(AMBER_SOFT, AMBER_SOFT_BORDER).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.label(RichText::new("确认执行 AI 方案并写回？").size(14.0).strong().color(AMBER));
+                            ui.label(RichText::new(if ai_from_bank { "确认应用题库保存的答案并写回？" } else { "确认执行 AI 方案并写回？" }).size(14.0).strong().color(AMBER));
                             ui.add_space(3.0);
-                            ui.label(RichText::new(format!("将按 AI 方案执行 {} 步：在当前练习数据库执行 SQL，并把答案文件写入答题文件夹。", ai_plan_steps)).size(12.2).color(TEXT_SOFT));
-                            ui.label(RichText::new("原答题文件会先备份为 .bak-时间戳；数据库操作会立即提交。AI 生成内容可能有误，请确认后再执行。").size(12.2).color(TEXT_SOFT));
+                            ui.label(RichText::new(format!("将按{}执行 {} 步：在当前练习数据库执行 SQL，并把答案文件写入答题文件夹。", if ai_from_bank { "题库保存的解答" } else { " AI 方案" }, ai_plan_steps)).size(12.2).color(TEXT_SOFT));
+                            ui.label(RichText::new("原答题文件会先备份为 .bak-时间戳；数据库操作会立即提交。生成内容可能有误，且若数据库已经是上次应用后的状态，重复执行可能提示对象已存在，请确认后再执行。").size(12.2).color(TEXT_SOFT));
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                if l_primary_btn(ui, "确认执行 AI 方案", ACCENT, 168.0).clicked() {
+                                if l_primary_btn(ui, if ai_from_bank { "确认应用题库答案" } else { "确认执行 AI 方案" }, ACCENT, 168.0).clicked() {
                                     do_ai_apply = true;
                                 }
                                 if l_secondary_btn(ui, "取消", 84.0).clicked() {
@@ -241,7 +268,7 @@ impl TtlxApp {
                         let (fill, border, accent) = if res.ok { (GREEN_SOFT, GREEN_SOFT_BORDER, GREEN) } else { (AMBER_SOFT, AMBER_SOFT_BORDER, AMBER) };
                         tinted_frame(fill, border).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.label(RichText::new(if res.ok { "√ AI 方案写入完成" } else { "! AI 方案写入未完全成功" }).size(13.8).strong().color(accent));
+                            ui.label(RichText::new(if res.ok { if ai_from_bank { "√ 题库答案写入完成" } else { "√ AI 方案写入完成" } } else { "! 方案写入未完全成功" }).size(13.8).strong().color(accent));
                             ui.label(RichText::new(&res.message).size(12.2).color(TEXT_SOFT));
                             if !res.ok {
                                 for step in &res.results {

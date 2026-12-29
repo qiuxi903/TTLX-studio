@@ -452,7 +452,12 @@ class Agent:
             record = wlks_module.read_and_collect(self.questions, self.config)
         except wlks_module.WlksError as exc:
             raise AgentError(str(exc)) from exc
-        self._wlks_ai_plan = None
+        cached = record.get("mysql_answer") if isinstance(record.get("mysql_answer"), dict) else {}
+        cached_steps = cached.get("steps") if cached.get("plan_ready") else None
+        self._wlks_ai_plan = (
+            {"question_id": record.get("id"), "steps": cached_steps}
+            if isinstance(cached_steps, list) and cached_steps else None
+        )
         self.emit("questions_updated", self.questions.stats())
         self.emit("wlks_question", {"id": record["id"], "title": record["title"], "tasks": len(record.get("tasks") or []), "answer_folder": record.get("answer_folder") or "", "guide_available": record.get("guide_available", False)})
         return record
@@ -463,6 +468,13 @@ class Agent:
             raise AgentError("还没有收集到 MySQL 实操题，请先点击「读取当前题目」")
         guide = build_guide(record)
         if not guide:
+            cached = record.get("mysql_answer") if isinstance(record.get("mysql_answer"), dict) else {}
+            if cached.get("plan_ready") and cached.get("steps"):
+                return {
+                    "available": False,
+                    "question_id": record.get("id"),
+                    "message": "这道 MySQL 题已保存可执行解答，可直接点上方「应用题库答案」，不需要联网或重新调用 AI。",
+                }
             return {"available": False, "question_id": record.get("id"), "message": "当前题目暂无内置参考解答（这不是错误）。可点击上方「AI 解析（需联网）」，或使用下方 SQL 练习台。"}
         return {"available": True, "question_id": record.get("id"), **guide}
 
@@ -491,7 +503,6 @@ class Agent:
             schema = wlks_module.get_schema_text(self.config, record)
         except Exception as exc:
             schema = f"（读取数据库结构失败：{exc}）"
-        self._wlks_ai_plan = None
         system = (
             "你是一位耐心、严谨的 MySQL 实训老师，擅长把实操题拆成可执行步骤并讲清原理。"
             "你只输出一个合法 JSON 对象，不输出 Markdown 代码围栏，不输出 JSON 以外的任何文字。"
@@ -563,10 +574,26 @@ class Agent:
             plan_error = str(exc)
         else:
             plan_error = ""
+        answer_saved = False
+        saved_at = ""
+        save_error = ""
         if parsed:
             markdown = parsed.get("markdown") or "（AI 未返回文字解析，仅返回了可执行步骤）"
             steps = parsed["steps"]
             self._wlks_ai_plan = {"question_id": record.get("id"), "steps": steps}
+            try:
+                saved_info = wlks_module.save_ai_answer(
+                    self.questions, record.get("id"), markdown=markdown, steps=steps,
+                    model=str(meta.get("model") or ""), latency_ms=meta.get("latency_ms"),
+                    max_tokens=meta.get("max_tokens"), truncated=truncated, plan_error=plan_error,
+                )
+                answer_saved = True
+                saved_at = saved_info["answer"].get("generated_at") or ""
+            except Exception as exc:
+                # Displaying the freshly generated answer is still useful even
+                # if persisting to the local bank fails (for example read-only
+                # disk); surface the save error separately.
+                save_error = str(exc)
         else:
             steps = []
             markdown = content.rstrip()
@@ -584,6 +611,9 @@ class Agent:
             "apply_ready": bool(parsed),
             "plan_steps": len(steps),
             "plan_error": plan_error,
+            "answer_saved": answer_saved,
+            "saved_at": saved_at,
+            "save_error": save_error,
             "plan_summary": [
                 {"no": s["no"], "title": s["title"], "sql_count": len(s.get("sql") or []), "file": s.get("file")}
                 for s in steps
@@ -595,14 +625,24 @@ class Agent:
         if not record:
             raise AgentError("还没有收集到 MySQL 实操题，请先点击「读取当前题目」")
         plan = self._wlks_ai_plan
+        from_bank = False
         if not plan or plan.get("question_id") != record.get("id"):
-            raise AgentError("还没有可写入的 AI 方案，请先点击「AI 解析（需联网）」")
+            cached = record.get("mysql_answer") if isinstance(record.get("mysql_answer"), dict) else {}
+            cached_steps = cached.get("steps") if cached.get("plan_ready") else None
+            if isinstance(cached_steps, list) and cached_steps:
+                plan = {"question_id": record.get("id"), "steps": cached_steps}
+                self._wlks_ai_plan = plan
+                from_bank = True
+            else:
+                raise AgentError("还没有可写入的 MySQL 方案：请先联网做一次「AI 解析」；成功后会保存到题库供以后离线套用")
         try:
             result = wlks_module.apply_ai_plan(
                 self.questions, self.config, record.get("id"), plan.get("steps") or [], confirm=confirm,
             )
         except wlks_module.WlksError as exc:
             raise AgentError(str(exc)) from exc
+        if isinstance(result, dict):
+            result["from_bank"] = from_bank
         self.emit("wlks_ai_apply_result", result)
         return result
 

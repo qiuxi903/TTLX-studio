@@ -1018,6 +1018,41 @@ def normalize_ai_plan(content: str) -> dict[str, Any]:
     return {"markdown": str(obj.get("markdown") or "").strip(), "steps": steps}
 
 
+def save_ai_answer(
+    store: Any, question_id: str | None, *, markdown: str, steps: list[dict[str, Any]],
+    model: str = "", latency_ms: int | None = None, max_tokens: int | None = None,
+    truncated: bool = False, plan_error: str = "",
+) -> dict[str, Any]:
+    """Persist a complete AI-generated MySQL solution in the local question bank.
+
+    Only executable plans (validated steps) are cached; a truncated or
+    unparseable answer never overwrites a previously saved good plan.  The
+    cached markdown + steps make the next read of the same practical question
+    usable offline without calling AI again.
+    """
+    record = store.get(question_id) if question_id else None
+    if not record or record.get("kind") != "mysql_practical":
+        raise WlksError("没有找到要保存 MySQL 解答的题目记录")
+    if truncated or not isinstance(steps, list) or not steps:
+        raise WlksError("AI 方案不完整，没有可执行步骤；未保存为题库答案")
+    answer = {
+        "version": 1,
+        "markdown": str(markdown or "").strip(),
+        "steps": json.loads(json.dumps(steps, ensure_ascii=False)),
+        "model": str(model or ""),
+        "latency_ms": int(latency_ms) if isinstance(latency_ms, (int, float)) else None,
+        "max_tokens": int(max_tokens) if isinstance(max_tokens, (int, float)) else None,
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "truncated": False,
+        "plan_ready": True,
+        "plan_error": str(plan_error or ""),
+    }
+    updated = dict(record)
+    updated["mysql_answer"] = answer
+    saved = store.upsert(updated)
+    return {"record": saved, "answer": answer}
+
+
 def apply_ai_plan(
     store: Any, config: Any, question_id: str | None,
     steps: list[dict[str, Any]], *, confirm: bool = False,

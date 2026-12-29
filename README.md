@@ -6,8 +6,8 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ## 当前版本
 
-- **v1.2.2** · 修复 MySQL 状态误连旧题数据库；按 TTLX 答案详情补充 TIMESTAMP 判分兼容提示；保留题干拆分、AI Markdown 排版、原生快速读题与内置 Python 3.12.10
-- 发行说明：[docs/release-notes-v1.2.2.md](docs/release-notes-v1.2.2.md)
+- **v1.3.0** · MySQL AI 解答自动保存到题库，下次可离线直接套用；题库页显示已保存的 MySQL 答案；保留题干拆分、AI Markdown 排版、快速读题与内置 Python 3.12.10
+- 发行说明：[docs/release-notes-v1.3.0.md](docs/release-notes-v1.3.0.md)
 - 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
 
 ### 从空白数据开始
@@ -31,7 +31,7 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 | 安全阀 | 有未解题时一键流程停在作答前；归位失败中止；Edge 保护期间拒绝操作被暂停的客户端 |
 | Edge 练习保护 | 暂停 `TTStuentExam` 练习进程，防止它关闭 Edge；关闭 Edge 或手动结束后恢复进程 |
 | TTLX 配置编解码 | 纯 Python 处理 Base64 → gzip → .NET `BinaryFormatter(List<string>)`；自动备份、回读校验，未修改时字节级一致 |
-| MySQL 实操 · WLKS / TTLX | 只读读取 WLKS（`K_CLIENT.EXE`）或 TTLX 学生端（`TTStuentExam`）的 MySQL 做题页；解析试题文件夹 / 数据库 / 端口 / 任务；兼容 db_bus 九步参考解答；确认后一键写入 AI 方案：SQL 与答案文件都写，补全的触发器 / 存储过程文件自动执行到数据库并按 `information_schema` 回读校验对象；SQL 练习台 |
+| MySQL 实操 · WLKS / TTLX | 只读读取 WLKS（`K_CLIENT.EXE`）或 TTLX 学生端（`TTStuentExam`）的 MySQL 做题页；解析试题文件夹 / 数据库 / 端口 / 任务；兼容 db_bus 九步参考解答；**AI 成功解析的 MySQL 答案（Markdown + 可执行步骤）自动保存到题库 `mysql_answer`，下次相同题目直接「应用题库答案」，无需联网/重新调用 AI**；一键写入同时执行 SQL 与答案文件，补全的触发器/存储过程文件自动进库并按 `information_schema` 回读校验；SQL 练习台 |
 
 ## 下载与运行
 
@@ -172,6 +172,7 @@ ttlx-studio/
 ├─ bin/ttlx-studio.exe          发行包中的已编译 Rust 前端
 ├─ data/                       运行时数据（空白；除 README 外被忽略）
 ├─ runs/                       运行产物（自动创建并被忽略）
+├─ docs/release-notes-v1.3.0.md
 ├─ docs/release-notes-v1.2.2.md
 ├─ docs/release-notes-v1.2.1.md
 ├─ docs/release-notes-v1.2.0.md

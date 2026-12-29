@@ -306,6 +306,28 @@ pub struct FlatTask {
 }
 
 #[derive(Deserialize, Clone, Default, Debug)]
+pub struct SavedMysqlAnswer {
+    #[serde(default)]
+    pub markdown: String,
+    #[serde(default)]
+    pub steps: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub latency_ms: Option<u64>,
+    #[serde(default)]
+    pub max_tokens: Option<u64>,
+    #[serde(default)]
+    pub generated_at: String,
+    #[serde(default)]
+    pub plan_ready: bool,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub plan_error: String,
+}
+
+#[derive(Deserialize, Clone, Default, Debug)]
 pub struct FlatQuestion {
     #[serde(default)]
     pub id: String,
@@ -341,6 +363,8 @@ pub struct FlatQuestion {
     pub guide_available: bool,
     #[serde(default)]
     pub collected_at: Option<String>,
+    #[serde(default)]
+    pub mysql_answer: Option<SavedMysqlAnswer>,
 }
 
 #[derive(Deserialize, Clone, Default, Debug)]
@@ -359,6 +383,8 @@ pub struct QuestionsStats {
     pub choice: u32,
     #[serde(default)]
     pub mysql_practical: u32,
+    #[serde(default)]
+    pub mysql_answered: u32,
     #[serde(default)]
     pub explained: u32,
     #[serde(default)]

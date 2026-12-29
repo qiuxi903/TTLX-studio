@@ -5,7 +5,7 @@ impl TtlxApp {
         let mut rebuild = false;
         let total = self.questions.len();
         let stats = self.questions_stats.clone();
-        let explained_total = stats.explained + stats.mysql_practical;
+        let explained_total = stats.explained + stats.mysql_answered;
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -55,13 +55,21 @@ impl TtlxApp {
 
         let query = self.bank_search.trim().to_lowercase();
         let filter = self.bank_filter.clone();
+        let has_saved_mysql_answer = |q: &FlatQuestion| -> bool {
+            q.kind == "mysql_practical"
+                && (q.guide_available
+                    || q.mysql_answer
+                        .as_ref()
+                        .map(|a| a.plan_ready && !a.truncated && !a.steps.is_empty())
+                        .unwrap_or(false))
+        };
         let filtered: Vec<&FlatQuestion> = self
             .questions
             .iter()
             .filter(|q| match filter.as_str() {
                 "choice" => q.kind == "choice",
                 "mysql" => q.kind == "mysql_practical",
-                "explained" => !q.explanation.is_empty() || q.kind == "mysql_practical",
+                "explained" => !q.explanation.is_empty() || has_saved_mysql_answer(q),
                 _ => true,
             })
             .filter(|q| {
@@ -85,7 +93,7 @@ impl TtlxApp {
         let content_h = (ui.available_height() - 2.0).max(320.0);
         let inner_h = (content_h - 40.0).max(260.0);
         let mut select_id: Option<String> = None;
-        let mut open_mysql = false;
+        let mut open_mysql: Option<String> = None;
 
         ui.columns(2, |cols| {
             card_frame().show(&mut cols[0], |ui| {
@@ -104,7 +112,8 @@ impl TtlxApp {
                     for q in &filtered {
                         let selected = selected_id.as_deref() == Some(q.id.as_str());
                         let label = if q.kind == "mysql_practical" {
-                            format!("MySQL 实操 · {} 项任务 · {}", q.tasks.len(), truncate_chars(&q.title, 18))
+                            let saved = q.mysql_answer.as_ref().map(|a| a.plan_ready && !a.steps.is_empty()).unwrap_or(false);
+                            format!("MySQL 实操 · {} 项任务 · {}{}", q.tasks.len(), truncate_chars(&q.title, 18), if saved { " · 已存答案" } else { "" })
                         } else {
                             format!("单选 · {}", truncate_chars(&q.stem, 24))
                         };
@@ -133,6 +142,12 @@ impl TtlxApp {
                                 if q.guide_available {
                                     chip(ui, "含参考解答", GREEN);
                                 }
+                                if q.mysql_answer.as_ref().map(|a| a.plan_ready && !a.steps.is_empty()).unwrap_or(false) {
+                                    chip(ui, "已保存解答 · 离线可套用", GREEN);
+                                    if let Some(ans) = q.mysql_answer.as_ref() {
+                                        chip(ui, &format!("{} 步", ans.steps.len()), ACCENT);
+                                    }
+                                }
                             });
                             ui.add_space(8.0);
                             ui.label(RichText::new(&q.title).size(15.5).strong().color(TEXT));
@@ -153,8 +168,32 @@ impl TtlxApp {
                                 ui.add_space(6.0);
                             }
                             ui.add_space(4.0);
+                            if let Some(ans) = q.mysql_answer.as_ref() {
+                                if ans.plan_ready && !ans.truncated && !ans.steps.is_empty() {
+                                    ui.add_space(4.0);
+                                    tinted_frame(CYAN_SOFT, CYAN_SOFT_BORDER).show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(RichText::new("已保存的 MySQL 解答").size(13.0).strong().color(CYAN));
+                                            chip(ui, "无需联网 · 直接套用", GREEN);
+                                            if !ans.generated_at.is_empty() {
+                                                ui.label(RichText::new(format!("保存于 {}", ans.generated_at)).size(10.8).color(FAINT));
+                                            }
+                                        });
+                                        if !ans.model.is_empty() {
+                                            ui.label(RichText::new(format!("生成模型：{}", ans.model)).size(10.8).color(FAINT));
+                                        }
+                                        ui.add_space(4.0);
+                                        render_mysql_markdown(ui, &ans.markdown);
+                                    });
+                                    ui.add_space(8.0);
+                                }
+                            } else if !q.guide_available {
+                                ui.label(RichText::new("这道 MySQL 题尚未保存解答。联网成功解析一次后会自动存入题库，下次相同题目可离线套用。").size(11.8).color(FAINT));
+                                ui.add_space(6.0);
+                            }
                             if l_primary_btn(ui, "打开 MySQL 实操  →", ACCENT, 178.0).clicked() {
-                                open_mysql = true;
+                                open_mysql = Some(q.id.clone());
                             }
                         });
                     }
@@ -211,7 +250,9 @@ impl TtlxApp {
         if let Some(id) = select_id {
             self.bank_selected = Some(id);
         }
-        if open_mysql {
+        if let Some(id) = open_mysql {
+            self.bank_selected = Some(id.clone());
+            self.wlks_load_collected(&id);
             self.tab = Tab::Mysql;
         }
     }

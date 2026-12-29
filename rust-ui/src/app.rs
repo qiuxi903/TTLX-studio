@@ -10,7 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const APP_TITLE: &str = "TTLX Studio · 智能练习助手";
-const APP_VERSION: &str = "1.2.2";
+const APP_VERSION: &str = "1.3.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -172,6 +172,7 @@ pub struct TtlxApp {
     wlks_ai_running: bool,
     wlks_ai_started: Option<Instant>,
     wlks_ai_latency_ms: Option<u64>,
+    wlks_ai_from_bank: bool,
     wlks_ai_markdown: String,
     wlks_ai_model: String,
     wlks_ai_plan_steps: usize,
@@ -295,6 +296,7 @@ impl TtlxApp {
             wlks_ai_running: false,
             wlks_ai_started: None,
             wlks_ai_latency_ms: None,
+            wlks_ai_from_bank: false,
             wlks_ai_markdown: String::new(),
             wlks_ai_model: String::new(),
             wlks_ai_plan_steps: 0,
@@ -553,6 +555,7 @@ impl TtlxApp {
                 self.wlks_ai_running = false;
                 self.wlks_ai_started = None;
                 self.wlks_ai_latency_ms = None;
+                self.wlks_ai_from_bank = false;
                 self.wlks_ai_apply_ready = false;
                 self.wlks_ai_apply_confirm = false;
                 self.wlks_ai_plan_steps = 0;
@@ -700,15 +703,28 @@ impl TtlxApp {
                         self.wlks_apply_result = None;
                         self.wlks_apply_confirm = false;
                         self.wlks_ai_markdown.clear();
+                        self.wlks_ai_model.clear();
+                        self.wlks_ai_latency_ms = None;
+                        self.wlks_ai_plan_steps = 0;
+                        self.wlks_ai_apply_ready = false;
+                        self.wlks_ai_apply_confirm = false;
+                        self.wlks_ai_apply_result = None;
+                        self.wlks_ai_from_bank = false;
                         let qid = q.id.clone();
                         let title = q.title.clone();
                         let tasks = q.tasks.len();
                         let source = q.sources.last().cloned().unwrap_or_else(|| "MySQL 客户端".to_string());
+                        let cached = self.load_saved_mysql_answer(&q);
                         self.wlks_question = Some(q);
                         self.mysql_scroll_reset = 16;
                         self.wlks_history = false;
                         self.push_log(LogLevel::Success, format!("已从 {} 收集 MySQL 实操题：{}（{} 项任务）", source, title, tasks));
-                        self.toast(ToastKind::Success, format!("已读取并收集当前题目（{} 项任务）", tasks));
+                        if cached {
+                            self.push_log(LogLevel::Success, format!("已从题库载入保存的 MySQL 解答（{} 步），可直接离线套用，无需重新调用 AI", self.wlks_ai_plan_steps));
+                            self.toast(ToastKind::Success, format!("已读取当前题目并载入题库答案（{} 项任务）", tasks));
+                        } else {
+                            self.toast(ToastKind::Success, format!("已读取并收集当前题目（{} 项任务）", tasks));
+                        }
                         self.send("wlks_guide", json!({"question_id": qid}), Pending::WlksGuide);
                         self.send("get_questions", json!({}), Pending::Questions);
                         self.send("wlks_status", json!({}), Pending::WlksStatus);
@@ -772,6 +788,7 @@ impl TtlxApp {
                 self.wlks_ai_running = false;
                 self.wlks_ai_started = None;
                 self.wlks_ai_latency_ms = data["latency_ms"].as_u64();
+                self.wlks_ai_from_bank = false;
                 self.wlks_ai_apply_ready = data["apply_ready"].as_bool().unwrap_or(false);
                 self.wlks_ai_plan_steps = data["plan_steps"].as_u64().unwrap_or(0) as usize;
                 self.wlks_ai_apply_confirm = false;
@@ -779,9 +796,18 @@ impl TtlxApp {
                 if let Some(md) = data["markdown"].as_str() {
                     self.wlks_ai_markdown = md.to_string();
                     self.wlks_ai_model = data["model"].as_str().unwrap_or("").to_string();
+                    let saved = data["answer_saved"].as_bool().unwrap_or(false);
+                    if let Some(err) = data["save_error"].as_str().filter(|s| !s.is_empty()) {
+                        self.push_log(LogLevel::Warn, format!("MySQL 解答未能保存到题库：{}", err));
+                    }
                     if self.wlks_ai_apply_ready {
-                        self.push_log(LogLevel::Success, format!("AI 解析完成，已生成可一键写入的 {} 步方案", self.wlks_ai_plan_steps));
-                        self.toast(ToastKind::Success, "AI 解析完成，可一键写入");
+                        if saved {
+                            self.push_log(LogLevel::Success, format!("AI 解析完成，已生成 {} 步方案并保存到题库；下次相同题目可离线直接套用", self.wlks_ai_plan_steps));
+                            self.toast(ToastKind::Success, "AI 解析完成，已保存到题库");
+                        } else {
+                            self.push_log(LogLevel::Success, format!("AI 解析完成，已生成可一键写入的 {} 步方案（未保存到题库）", self.wlks_ai_plan_steps));
+                            self.toast(ToastKind::Success, "AI 解析完成，可一键写入");
+                        }
                     } else {
                         self.push_log(LogLevel::Warn, "AI 解析完成，但未能生成可执行方案，可重新解析");
                         self.toast(ToastKind::Warn, "AI 解析完成，但没有可执行方案");
@@ -1362,6 +1388,7 @@ impl TtlxApp {
         self.wlks_ai_markdown.clear();
         self.wlks_ai_model.clear();
         self.wlks_ai_latency_ms = None;
+        self.wlks_ai_from_bank = false;
         self.wlks_ai_apply_ready = false;
         self.wlks_ai_apply_confirm = false;
         self.wlks_ai_apply_result = None;
@@ -1374,7 +1401,6 @@ impl TtlxApp {
         let Some(q) = self.questions.iter().find(|q| q.id == qid).cloned() else {
             return;
         };
-        self.wlks_question = Some(q);
         self.wlks_guide = None;
         self.wlks_apply_result = None;
         self.wlks_apply_confirm = false;
@@ -1385,6 +1411,12 @@ impl TtlxApp {
         self.wlks_ai_apply_confirm = false;
         self.wlks_ai_apply_result = None;
         self.wlks_ai_plan_steps = 0;
+        self.wlks_ai_from_bank = false;
+        let cached = self.load_saved_mysql_answer(&q);
+        self.wlks_question = Some(q);
+        if cached {
+            self.push_log(LogLevel::Success, format!("已载入题库保存的 MySQL 解答（{} 步），可离线直接套用", self.wlks_ai_plan_steps));
+        }
         self.wlks_error.clear();
         self.wlks_history = true;
         self.mysql_scroll_reset = 16;
@@ -1453,6 +1485,7 @@ impl TtlxApp {
         self.wlks_ai_running = true;
         self.wlks_ai_started = Some(Instant::now());
         self.wlks_ai_latency_ms = None;
+        self.wlks_ai_from_bank = false;
         self.wlks_error.clear();
         self.wlks_ai_apply_ready = false;
         self.wlks_ai_apply_confirm = false;
