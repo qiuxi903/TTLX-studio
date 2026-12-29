@@ -57,11 +57,10 @@ impl TtlxApp {
         let filter = self.bank_filter.clone();
         let has_saved_mysql_answer = |q: &FlatQuestion| -> bool {
             q.kind == "mysql_practical"
-                && (q.guide_available
-                    || q.mysql_answer
-                        .as_ref()
-                        .map(|a| a.plan_ready && !a.truncated && !a.steps.is_empty())
-                        .unwrap_or(false))
+                && q.mysql_answer
+                    .as_ref()
+                    .map(|a| a.plan_ready && !a.truncated && !a.steps.is_empty())
+                    .unwrap_or(false)
         };
         let filtered: Vec<&FlatQuestion> = self
             .questions
@@ -139,9 +138,6 @@ impl TtlxApp {
                                     chip(ui, &q.database, CYAN);
                                 }
                                 chip(ui, &format!("{} 项任务", q.tasks.len()), ACCENT);
-                                if q.guide_available {
-                                    chip(ui, "含参考解答", GREEN);
-                                }
                                 if q.mysql_answer.as_ref().map(|a| a.plan_ready && !a.steps.is_empty()).unwrap_or(false) {
                                     chip(ui, "已保存解答 · 离线可套用", GREEN);
                                     if let Some(ans) = q.mysql_answer.as_ref() {
@@ -188,7 +184,7 @@ impl TtlxApp {
                                     });
                                     ui.add_space(8.0);
                                 }
-                            } else if !q.guide_available {
+                            } else {
                                 ui.label(RichText::new("这道 MySQL 题尚未保存解答。联网成功解析一次后会自动存入题库，下次相同题目可离线套用。").size(11.8).color(FAINT));
                                 ui.add_space(6.0);
                             }

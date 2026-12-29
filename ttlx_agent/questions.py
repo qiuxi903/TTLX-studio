@@ -335,8 +335,7 @@ class QuestionStore:
             "mysql_practical": len(practical),
             "mysql_answered": sum(
                 1 for it in practical
-                if it.get("guide_available")
-                or isinstance(it.get("mysql_answer"), dict)
+                if isinstance(it.get("mysql_answer"), dict)
                 and it["mysql_answer"].get("plan_ready")
                 and it["mysql_answer"].get("steps")
             ),

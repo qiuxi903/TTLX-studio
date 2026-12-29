@@ -1298,3 +1298,162 @@ def verify_guide(record: dict[str, Any], config: Any, guide: dict[str, Any] | No
         except Exception as exc:
             check(f"{step['no']}. 答案文件 {fname}", False, str(exc))
     return {"ok": all(c["ok"] for c in checks), "checks": checks, "port": port}
+
+def verify_ai_plan(
+    record: dict[str, Any], config: Any, steps: list[dict[str, Any]],
+    *, apply_result: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Read back the database objects and answer files described by a plan.
+
+    This never re-executes SQL: it only proves what is actually persisted in
+    MySQL (created objects) and on disk (answer files), plus records whether
+    data-changing SQL was already applied in this session.
+    """
+    checks: list[dict[str, Any]] = []
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        checks.append({"name": name, "ok": bool(ok), "detail": str(detail or "")})
+
+    clean_steps = [s for s in (steps or []) if isinstance(s, dict)]
+    if not clean_steps:
+        raise WlksError("还没有可校验的方案，请先完成「仅解题」或「AI 解析」")
+    folder = Path(record.get("answer_folder") or "")
+    if folder.is_dir():
+        check("答题文件夹存在", True, str(folder))
+    else:
+        check("答题文件夹存在", False, str(folder))
+    applied_steps: dict[int, dict[str, Any]] = {}
+    if isinstance(apply_result, dict):
+        for item in apply_result.get("results") or []:
+            if isinstance(item, dict):
+                try:
+                    applied_steps[int(item.get("no") or 0)] = item
+                except Exception:
+                    continue
+    conn = None
+    port: int | None = None
+    try:
+        conn, port = _connect(config, record)
+        check("MySQL 连接", True, f"{record.get('database') or ''} :{port}")
+    except Exception as exc:
+        check("MySQL 连接", False, str(exc))
+    try:
+        for step in clean_steps:
+            no = int(step.get("no") or 0)
+            title = str(step.get("title") or "步骤")
+            sql = [str(s) for s in (step.get("sql") or []) if str(s).strip()]
+            created_any = False
+            if conn is not None:
+                for stmt in sql:
+                    created = _created_object(stmt)
+                    if created is not None and created[0] in _VERIFIABLE_DB_OBJECTS:
+                        created_any = True
+                        exists, detail = _created_object_exists(conn, *created)
+                        check(
+                            f"{no}. {title} · 数据库对象 {created[0].upper()} {created[2]} 已保存",
+                            exists,
+                            detail if exists else f"数据库中未找到：{detail}",
+                        )
+            if sql and not created_any:
+                result_item = applied_steps.get(no)
+                if result_item and result_item.get("ok"):
+                    check(
+                        f"{no}. {title} · 数据库 SQL 已执行（{len(sql)} 条）",
+                        True,
+                        f"影响 {int(result_item.get('rowcount') or 0)} 行",
+                    )
+                elif all(_sql_main_keyword(s) in _SQL_READ_ONLY_KEYWORDS for s in sql):
+                    check(f"{no}. {title} · 查询 SQL 已就绪（{len(sql)} 条）", True, "只读语句无需写入")
+                else:
+                    check(f"{no}. {title} · 数据库 SQL 已写入（{len(sql)} 条）", False, "尚未执行写入，请先点击「写入答案」")
+            fname = step.get("file")
+            if fname:
+                target = folder / str(fname)
+                try:
+                    actual = target.read_text(encoding="utf-8-sig")
+                    same = (
+                        actual.replace("\r\n", "\n").rstrip("\n")
+                        == str(step.get("content") or "").replace("\r\n", "\n").rstrip("\n")
+                    )
+                    check(
+                        f"{no}. {title} · 答案文件 {fname} 回读一致",
+                        same,
+                        str(target) if same else "文件内容与当前方案不一致",
+                    )
+                except Exception as exc:
+                    check(f"{no}. {title} · 答案文件 {fname} 可回读", False, str(exc))
+    finally:
+        if conn is not None:
+            conn.close()
+    passed = sum(1 for c in checks if c["ok"])
+    ok = bool(checks) and passed == len(checks)
+    return {
+        "ok": ok,
+        "checks": checks,
+        "port": port,
+        "message": (
+            f"回读校验通过：{passed}/{len(checks)} 项"
+            if ok else f"回读校验未完全通过：{passed}/{len(checks)} 项"
+        ),
+    }
+
+
+def build_mysql_report(
+    record: dict[str, Any], markdown: str, steps: list[dict[str, Any]], *,
+    model: str = "", mode: str = "",
+    apply_result: dict[str, Any] | None = None,
+    verification: dict[str, Any] | None = None,
+) -> str:
+    """Build a self-contained Markdown report for one MySQL practical task."""
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    lines: list[str] = [
+        "# MySQL 实操练习报告",
+        "",
+        f"- 生成时间：{now}",
+        f"- 题目：{record.get('title') or 'MySQL 实操'}",
+        f"- 数据库：{record.get('database') or '—'}",
+        f"- 答题文件夹：{record.get('answer_folder') or '—'}",
+    ]
+    if mode:
+        lines.append(f"- 解题模式：`{mode}`")
+    if model:
+        lines.append(f"- 生成模型：`{model}`")
+    if isinstance(apply_result, dict):
+        lines.append(f"- 写入结果：{'全部成功' if apply_result.get('ok') else '未完全成功'} · {apply_result.get('message') or ''}")
+    if isinstance(verification, dict) and verification.get("checks"):
+        v_checks = verification.get("checks") or []
+        v_passed = sum(1 for c in v_checks if c.get("ok"))
+        lines.append(f"- 回读校验：{'通过' if verification.get('ok') else '未完全通过'}（{v_passed}/{len(v_checks)}）")
+    lines += ["", "## 题目任务", ""]
+    tasks = record.get("tasks") or []
+    if tasks:
+        for task in tasks:
+            lines.append(f"{task.get('no')}. {str(task.get('text') or '').strip()}")
+    else:
+        lines.append(str(record.get("stem") or "").strip())
+    if steps:
+        lines += ["", "## 可执行步骤", ""]
+        for step in steps:
+            no = int(step.get("no") or 0)
+            title = str(step.get("title") or f"第 {no} 题")
+            lines.append(f"### 第 {no} 题 · {title}")
+            for stmt in step.get("sql") or []:
+                lines += ["", "```sql", str(stmt).strip(), "```"]
+            if step.get("file"):
+                lines += ["", f"答案文件 `{step['file']}`：", "```", str(step.get("content") or "").rstrip(), "```"]
+            lines.append("")
+    if markdown:
+        lines += ["", "## 解析说明", "", str(markdown).strip()]
+    if isinstance(verification, dict) and verification.get("checks"):
+        lines += ["", "## 回读校验明细", ""]
+        for c in verification.get("checks") or []:
+            mark = "[√]" if c.get("ok") else "[×]"
+            detail = f"：{c.get('detail')}" if c.get("detail") else ""
+            lines.append(f"- {mark} {c.get('name')}{detail}")
+    if isinstance(apply_result, dict) and apply_result.get("results"):
+        lines += ["", "## 写入结果明细", ""]
+        for r in apply_result.get("results") or []:
+            lines.append(
+                f"- 第 {r.get('no')} 题 · {r.get('title')}：{'成功' if r.get('ok') else '失败'} · {r.get('detail') or ''}"
+            )
+    return "\n".join(lines).rstrip() + "\n"

@@ -155,6 +155,24 @@ pub struct AgentStatus {
     pub current_run_id: Option<String>,
     #[serde(default)]
     pub edge_guard: EdgeGuardStatus,
+    #[serde(default)]
+    pub clients: ClientFlags,
+}
+
+#[derive(Deserialize, Clone, Default, Debug)]
+pub struct ClientFlags {
+    #[serde(default)]
+    pub ttlx_running: bool,
+    #[serde(default)]
+    pub ttlx_pid: u32,
+    #[serde(default)]
+    pub ttlx_name: String,
+    #[serde(default)]
+    pub wlks_running: bool,
+    #[serde(default)]
+    pub wlks_pid: u32,
+    #[serde(default)]
+    pub wlks_name: String,
 }
 
 #[derive(Deserialize, Clone, Default, Debug)]
@@ -416,7 +434,21 @@ pub struct WlksMysqlStatus {
 }
 
 #[derive(Deserialize, Clone, Default, Debug)]
+pub struct MysqlClientInfo {
+    #[serde(default)]
+    pub pid: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Deserialize, Clone, Default, Debug)]
 pub struct WlksStatus {
+    #[serde(default)]
+    pub mysql_clients: Vec<MysqlClientInfo>,
     #[serde(default)]
     pub wlks_running: bool,
     #[serde(default)]
@@ -475,7 +507,7 @@ pub struct WlksGuide {
     pub steps: Vec<WlksGuideStep>,
 }
 
-#[derive(Deserialize, Clone, Default, Debug)]
+#[derive(Deserialize, serde::Serialize, Clone, Default, Debug)]
 pub struct WlksApplyStepResult {
     #[serde(default)]
     pub no: i64,
@@ -491,7 +523,7 @@ pub struct WlksApplyStepResult {
     pub sql_count: u32,
 }
 
-#[derive(Deserialize, Clone, Default, Debug)]
+#[derive(Deserialize, serde::Serialize, Clone, Default, Debug)]
 pub struct WlksVerifyCheck {
     #[serde(default)]
     pub name: String,
@@ -501,7 +533,7 @@ pub struct WlksVerifyCheck {
     pub detail: String,
 }
 
-#[derive(Deserialize, Clone, Default, Debug)]
+#[derive(Deserialize, serde::Serialize, Clone, Default, Debug)]
 pub struct WlksVerification {
     #[serde(default)]
     pub ok: bool,
@@ -509,9 +541,11 @@ pub struct WlksVerification {
     pub checks: Vec<WlksVerifyCheck>,
     #[serde(default)]
     pub port: Option<u32>,
+    #[serde(default)]
+    pub message: String,
 }
 
-#[derive(Deserialize, Clone, Default, Debug)]
+#[derive(Deserialize, serde::Serialize, Clone, Default, Debug)]
 pub struct WlksApplyResult {
     #[serde(default)]
     pub ok: bool,

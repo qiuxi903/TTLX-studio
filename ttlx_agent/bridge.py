@@ -121,6 +121,12 @@ class Bridge:
             return a.wlks_ai_analyze(params.get("question_id") or None)
         if cmd == "wlks_ai_apply":
             return a.wlks_ai_apply(params.get("question_id") or None, bool(params.get("confirm", False)))
+        if cmd == "wlks_solve":
+            return a.wlks_solve(params.get("question_id") or None, params.get("mode") or None)
+        if cmd == "wlks_verify":
+            return a.wlks_verify(params.get("question_id") or None, params.get("apply_result") or None)
+        if cmd == "wlks_report":
+            return a.wlks_report(params.get("question_id") or None, params.get("apply_result") or None, params.get("verification") or None)
         raise AgentError(f"未知命令: {cmd}")
 
     def _worker(self) -> None:

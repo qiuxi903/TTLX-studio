@@ -558,3 +558,141 @@ impl TtlxApp {
         ctx.request_repaint_after(Duration::from_millis(200));
     }
 }
+
+impl TtlxApp {
+    fn render_about_light(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().id_source("about_scroll_light").auto_shrink([false, false]).show(ui, |ui| {
+            // ---- Version banner
+            card_frame().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(54.0, 54.0), Sense::hover());
+                    ui.painter().rect_filled(rect, egui::Rounding::same(14.0), ACCENT);
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "T", FontId::new(30.0, FontFamily::Proportional), Color32::WHITE);
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("TTLX Studio").size(21.0).strong().color(TEXT));
+                            chip(ui, &format!("v{}", APP_VERSION), ACCENT);
+                            if self.connected {
+                                chip(ui, "● 运行中", GREEN);
+                            } else {
+                                chip(ui, "● 未连接", RED);
+                            }
+                        });
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(format!("Rust 前端 v{} · Python Agent v{}", APP_VERSION, if self.agent_version.is_empty() { "—" } else { &self.agent_version })).size(12.4).color(MUTED));
+                    });
+                });
+            });
+            ui.add_space(12.0);
+
+            // ---- Runtime environment
+            card_frame().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("运行环境").size(17.0).strong().color(TEXT));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if l_secondary_btn(ui, "打开程序目录", 108.0).clicked() {
+                            let path = self.root.to_string_lossy().to_string();
+                            self.open_path(&path);
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                if let Some(st) = &self.status {
+                    l_info_row(ui, "前端版本", &format!("v{} · Rust egui / eframe 0.29.1", APP_VERSION), ACCENT_LIGHT);
+                    l_info_row(ui, "Agent 版本", &format!("v{} · Python {}", st.version, st.python), GREEN);
+                    l_info_row(ui, "操作系统", &st.platform, TEXT_SOFT);
+                    l_info_row(ui, "Python 运行时", &std::env::var("TTLX_PYTHON").unwrap_or_else(|_| "内置 / 自动探测".to_string()), TEXT_SOFT);
+                    l_info_row(ui, "程序目录", &self.root.to_string_lossy(), TEXT_SOFT);
+                    l_info_row(ui, "配置目录", &self.root.join("data").to_string_lossy(), TEXT_SOFT);
+                    l_info_row(ui, "运行记录目录", &self.root.join("runs").to_string_lossy(), TEXT_SOFT);
+                    l_info_row(ui, "客户端安装目录", if st.client.install_dir.is_empty() { "—" } else { &st.client.install_dir }, TEXT_SOFT);
+                    l_info_row(ui, "答题落盘目录", if st.client.answer_root.is_empty() { "—" } else { &st.client.answer_root }, TEXT_SOFT);
+                    l_info_row(ui, "32 位落盘解码", if st.saved_reader.available { "可用（TTLX.Model.dll）" } else { &st.saved_reader.message }, if st.saved_reader.available { GREEN } else { AMBER });
+                    let ttlx_text = if self.client_flags.ttlx_running { format!("运行中 · PID {}", self.client_flags.ttlx_pid) } else { "未运行".to_string() };
+                    let wlks_text = if self.client_flags.wlks_running { format!("运行中 · PID {}", self.client_flags.wlks_pid) } else { "未运行".to_string() };
+                    l_info_row(ui, "天天乐学客户端", &ttlx_text, if self.client_flags.ttlx_running { GREEN } else { MUTED });
+                    l_info_row(ui, "WLKS 客户端", &wlks_text, if self.client_flags.wlks_running { GREEN } else { MUTED });
+                } else {
+                    ui.label(RichText::new("正在读取运行环境…").color(MUTED));
+                }
+            });
+            ui.add_space(12.0);
+
+            // ---- Version history
+            card_frame().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("版本更新").size(17.0).strong().color(TEXT));
+                    ui.label(RichText::new("最近版本的主要变更").size(11.8).color(FAINT));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if l_secondary_btn(ui, "打开完整更新日志", 134.0).clicked() {
+                            let path = self.root.join("CHANGELOG.md").to_string_lossy().to_string();
+                            self.open_path(&path);
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                let releases: [(&str, &str, &[&str]); 5] = [
+                    ("v1.4.0", "2026-12-29", &[
+                        "顶栏分别显示「天天乐学」与「WLKS」运行状态，启动哪个显示哪个",
+                        "MySQL 实操页改为左题目 / 右答案双栏，题目说明与任务按题号分区卡片展示",
+                        "MySQL 接入智能答题工作流：一键智能答题、解题模式、仅扫描、仅解题、写入答案、回读校验、生成报告",
+                        "移除无用的内置参考解答与「自己练一练」SQL 练习台",
+                        "侧边栏新增「关于」页：版本信息、运行环境与版本更新记录",
+                    ]),
+                    ("v1.3.1", "2026-12-29", &[
+                        "修复 TTLX 计数题判分：统计类查询必须字面写 COUNT(*)",
+                        "修复题库中 db_bus 已缓存答案的 COUNT(*) 写法",
+                    ]),
+                    ("v1.3.0", "2026-12-29", &[
+                        "MySQL AI 解答持久化到题库，同题下次可离线套用",
+                        "题库页展示已保存的 MySQL 解答与步数",
+                    ]),
+                    ("v1.2.2", "2026-12-29", &[
+                        "修复 MySQL 状态误选旧题数据库导致报错",
+                        "兼容 TTLX 对 TIMESTAMP 列的判分习惯",
+                    ]),
+                    ("v1.2.0", "2026-12-29", &[
+                        "便携包内置 CPython 3.12.10，无 Python 环境设备可直接运行",
+                    ]),
+                ];
+                for (i, (ver, date, items)) in releases.iter().enumerate() {
+                    if i > 0 {
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                    }
+                    ui.horizontal(|ui| {
+                        chip(ui, ver, if i == 0 { ACCENT } else { MUTED });
+                        ui.label(RichText::new(*date).size(11.6).color(FAINT));
+                    });
+                    ui.add_space(3.0);
+                    for item in *items {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("•").size(12.2).strong().color(ACCENT_LIGHT));
+                            ui.label(RichText::new(*item).size(12.4).color(TEXT_SOFT));
+                        });
+                    }
+                }
+            });
+            ui.add_space(12.0);
+
+            // ---- Build / license info
+            card_frame().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(RichText::new("构建信息").size(17.0).strong().color(TEXT));
+                ui.add_space(8.0);
+                l_info_row(ui, "前端框架", "Rust · egui / eframe 0.29.1", TEXT_SOFT);
+                l_info_row(ui, "Agent 运行时", "Python 3.12.10（便携版内置）", TEXT_SOFT);
+                l_info_row(ui, "内置依赖", "comtypes 1.5.1 · PyMySQL", TEXT_SOFT);
+                l_info_row(ui, "许可证", "MIT License · Copyright (c) 2026 邱息", TEXT_SOFT);
+                l_info_row(ui, "界面语言", "简体中文", TEXT_SOFT);
+                l_info_row(ui, "版本标识", &format!("TTLX Studio v{}", APP_VERSION), MUTED);
+            });
+            ui.add_space(12.0);
+        });
+    }
+}

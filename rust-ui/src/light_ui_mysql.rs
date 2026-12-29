@@ -1,8 +1,8 @@
 // MySQL practical-practice workspace for WLKS / TTLX (offline-first).
 //
-// Three clear steps: 1) read the current WLKS / TTLX question, 2) study or apply the
-// built-in worked guide, 3) practise SQL in the local runner.  Only the
-// optional AI explanation needs the network; everything else runs locally.
+// Layout: workflow toolbar on top, current question on the left and the
+// saved / AI solution on the right.  Answers come from the local question
+// bank first; AI is only needed once per question.
 
 impl TtlxApp {
     /// Load a MySQL solution saved in the local question bank so the same
@@ -14,191 +14,217 @@ impl TtlxApp {
                 self.wlks_ai_model = ans.model.clone();
                 self.wlks_ai_latency_ms = ans.latency_ms;
                 self.wlks_ai_plan_steps = ans.steps.len();
+                self.wlks_ai_steps = ans.steps.clone();
                 self.wlks_ai_apply_ready = true;
                 self.wlks_ai_apply_confirm = false;
                 self.wlks_ai_apply_result = None;
+                self.wlks_verify_result = None;
+                self.wlks_report_path = None;
+                self.wlks_report_markdown.clear();
                 self.wlks_ai_from_bank = true;
                 return true;
             }
         }
         self.wlks_ai_from_bank = false;
+        self.wlks_ai_steps.clear();
         false
     }
 
     fn render_mysql_light(&mut self, ui: &mut egui::Ui) {
         let mut do_refresh = false;
         let mut do_read = false;
-        let mut do_ai = false;
+        let mut do_solve = false;
+        let mut do_one_click = false;
         let mut do_ai_begin_apply = false;
         let mut do_ai_apply = false;
         let mut do_ai_cancel_apply = false;
-        let mut do_begin_apply = false;
-        let mut do_apply = false;
-        let mut do_cancel_apply = false;
-        let mut do_sql = false;
+        let mut do_verify = false;
+        let mut do_report = false;
+        let mut do_open_report = false;
         let mut do_load_last: Option<String> = None;
 
         let reset_scroll = self.mysql_scroll_reset > 0;
         if reset_scroll {
             self.mysql_scroll_reset = self.mysql_scroll_reset.saturating_sub(1);
         }
-        let mut outer_scroll = egui::ScrollArea::vertical().id_source("mysql_scroll_light").auto_shrink([false, false]);
-        if reset_scroll {
-            outer_scroll = outer_scroll.vertical_scroll_offset(0.0);
-        }
-        outer_scroll.show(ui, |ui| {
-            let status = self.wlks_status.clone();
-            let question = self.wlks_question.clone();
-            let guide = self.wlks_guide.clone();
-            let apply_result = self.wlks_apply_result.clone();
-            let applying = self.wlks_applying;
-            let confirm = self.wlks_apply_confirm;
-            let loading = self.wlks_loading;
-            let ai_running = self.wlks_ai_running;
-            let ai_started = self.wlks_ai_started;
-            let ai_latency_ms = self.wlks_ai_latency_ms;
-            let ai_from_bank = self.wlks_ai_from_bank;
-            let ai_markdown = self.wlks_ai_markdown.clone();
-            let ai_apply_ready = self.wlks_ai_apply_ready;
-            let ai_apply_confirm = self.wlks_ai_apply_confirm;
-            let ai_applying = self.wlks_ai_applying;
-            let ai_plan_steps = self.wlks_ai_plan_steps;
-            let ai_apply_result = self.wlks_ai_apply_result.clone();
-            let ai_ready = self.status.as_ref().map(|s| s.ai.ready).unwrap_or(false);
-            let sql_running = self.wlks_sql_running;
-            let sql_output = self.wlks_sql_output.clone();
-            let sql_ok = self.wlks_sql_ok;
-            let history = self.wlks_history;
 
-            // ---- Top bar: live status + primary action
-            let top_resp = card_frame().show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    if let Some(st) = &status {
-                        let client_running = st.wlks_running || st.ttlx_running;
-                        let client_label = if st.wlks_running && st.ttlx_running {
-                            "● TTLX / K_CLIENT 运行中"
-                        } else if st.ttlx_running {
-                            "● TTLX 运行中"
-                        } else if st.wlks_running {
-                            "● K_CLIENT 运行中"
-                        } else {
-                            "● WLKS / TTLX 未运行"
-                        };
-                        chip(ui, client_label, if client_running { GREEN } else { RED });
-                        if st.mysql.connected {
-                            chip(ui, &format!("● MySQL 已连接 :{}", st.mysql.port.unwrap_or(0)), GREEN);
-                        } else if st.mysql.server_online {
-                            chip(ui, &format!("● MySQL 在线 · 缺少 {}", st.mysql.database), AMBER);
-                        } else {
-                            chip(ui, "● MySQL 未连接", RED);
-                        }
-                        chip(ui, &format!("已收集 MySQL 题 {}", st.question_count), VIOLET);
-                    } else {
-                        chip(ui, "正在读取状态…", MUTED);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_enabled_ui(!loading, |ui| {
-                            if l_primary_btn(ui, if loading { "读取中…" } else { "读取当前题目" }, ACCENT, 130.0).clicked() {
-                                do_read = true;
-                            }
-                        });
-                        if l_secondary_btn(ui, "刷新状态", 84.0).clicked() {
-                            do_refresh = true;
-                        }
-                    });
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    chip(ui, "无需联网", GREEN);
-                    ui.label(RichText::new("除「AI 解析」外全部在本机完成，不依赖互联网；SQL 练习台与一键应用需要本地 MySQL 服务运行中。").size(12.0).color(TEXT_SOFT));
-                });
+        let status = self.wlks_status.clone();
+        let question = self.wlks_question.clone();
+        let loading = self.wlks_loading;
+        let ai_running = self.wlks_ai_running;
+        let ai_started = self.wlks_ai_started;
+        let ai_latency_ms = self.wlks_ai_latency_ms;
+        let ai_from_bank = self.wlks_ai_from_bank;
+        let ai_markdown = self.wlks_ai_markdown.clone();
+        let ai_model = self.wlks_ai_model.clone();
+        let ai_apply_ready = self.wlks_ai_apply_ready;
+        let ai_apply_confirm = self.wlks_ai_apply_confirm;
+        let ai_applying = self.wlks_ai_applying;
+        let ai_plan_steps = self.wlks_ai_plan_steps;
+        let ai_steps = self.wlks_ai_steps.clone();
+        let ai_apply_result = self.wlks_ai_apply_result.clone();
+        let verify_result = self.wlks_verify_result.clone();
+        let verifying = self.wlks_verifying;
+        let report_path = self.wlks_report_path.clone();
+        let report_running = self.wlks_report_running;
+        let ai_ready = self.status.as_ref().map(|s| s.ai.ready).unwrap_or(false);
+        let history = self.wlks_history;
+        let error = self.wlks_error.clone();
+        let ttlx_running = self.client_flags.ttlx_running;
+        let wlks_running = self.client_flags.wlks_running;
+
+        // ---- Top workflow card (same controls as Smart Answer's scan/solve/write/verify/report)
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("MySQL 智能答题").size(15.8).strong().color(TEXT));
+                chip(ui, if ttlx_running { "● 天天乐学 运行中" } else { "● 天天乐学 未运行" }, if ttlx_running { GREEN } else { MUTED });
+                chip(ui, if wlks_running { "● WLKS 运行中" } else { "● WLKS 未运行" }, if wlks_running { GREEN } else { MUTED });
                 if let Some(st) = &status {
-                    if !st.mysql.connected {
-                        ui.add_space(6.0);
-                        let text = if st.mysql.server_online {
-                            st.mysql.error.clone()
-                        } else {
-                            format!("MySQL 未连接：{}。请确认练习环境已启动（本地 MySQL 默认尝试端口 6033 / 3306）。", st.mysql.error)
-                        };
-                        tinted_frame(AMBER_SOFT, AMBER_SOFT_BORDER).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.label(RichText::new(text).size(12.2).color(AMBER));
-                        });
+                    if st.mysql.connected {
+                        chip(ui, &format!("● MySQL 已连接 :{}", st.mysql.port.unwrap_or(0)), GREEN);
+                    } else if st.mysql.server_online {
+                        chip(ui, &format!("● MySQL 在线 · 缺少 {}", st.mysql.database), AMBER);
+                    } else {
+                        chip(ui, "● MySQL 未连接", RED);
                     }
+                    chip(ui, &format!("已收集 MySQL 题 {}", st.question_count), VIOLET);
                 }
-                if !self.wlks_error.is_empty() {
-                    ui.add_space(6.0);
-                    tinted_frame(RED_SOFT, RED_SOFT_BORDER).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(RichText::new(&self.wlks_error).size(12.2).color(RED));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_enabled_ui(!loading && !ai_running, |ui| {
+                        if l_primary_btn(ui, if loading { "读取中…" } else { "▶  一键智能答题" }, ACCENT, 172.0).clicked() {
+                            do_one_click = true;
+                        }
                     });
+                });
+            });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("解题模式").size(12.6).color(MUTED));
+                egui::ComboBox::from_id_source("mysql_mode_light")
+                    .selected_text(RichText::new(mode_label(&self.mode)).color(TEXT))
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.mode, "bank_first".to_string(), "题库优先 + AI 补漏");
+                        ui.selectable_value(&mut self.mode, "bank_only".to_string(), "仅本地题库");
+                        ui.selectable_value(&mut self.mode, "ai_only".to_string(), "仅 AI 解题");
+                    });
+                ui.add_space(6.0);
+                l_checkbox(ui, &mut self.auto_answer, "解完自动写入数据库与答题文件");
+                ui.add_space(6.0);
+                if l_small_btn(ui, "刷新状态", true).clicked() {
+                    do_refresh = true;
                 }
             });
-            let anchor_rect = top_resp.response.rect;
-            ui.add_space(12.0);
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                let busy = loading || ai_running || ai_applying || verifying || report_running;
+                let can_solve = !busy && question.is_some() && self.connected;
+                let can_write = !busy && question.is_some() && ai_apply_ready && self.connected;
+                let can_check = !busy && question.is_some() && (ai_apply_ready || !ai_steps.is_empty()) && self.connected;
+                if l_small_btn(ui, "仅扫描", !busy && self.connected).clicked() {
+                    do_read = true;
+                }
+                if l_small_btn(ui, "仅解题", can_solve).clicked() {
+                    do_solve = true;
+                }
+                if l_small_btn(ui, "写入答案", can_write).clicked() {
+                    do_ai_begin_apply = true;
+                }
+                if l_small_btn(ui, if verifying { "校验中…" } else { "回读校验" }, can_check).clicked() {
+                    do_verify = true;
+                }
+                if l_small_btn(ui, if report_running { "生成中…" } else { "生成报告" }, can_check).clicked() {
+                    do_report = true;
+                }
+                ui.add_space(4.0);
+                if ai_running {
+                    ui.spinner();
+                    let secs = ai_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+                    ui.label(RichText::new(format!("解题中… {secs}s")).size(12.0).color(ACCENT_LIGHT));
+                } else if loading {
+                    ui.label(RichText::new("正在从客户端读取题目…").size(12.0).color(ACCENT_LIGHT));
+                } else if ai_applying {
+                    ui.label(RichText::new("正在写入数据库与答题文件…").size(12.0).color(ACCENT_LIGHT));
+                } else if report_running {
+                    ui.label(RichText::new("正在生成报告…").size(12.0).color(ACCENT_LIGHT));
+                } else {
+                    ui.label(RichText::new("先进入天天乐学 / WLKS 的 MySQL 做题页，再点「一键智能答题」或「仅扫描」").size(11.6).color(FAINT));
+                }
+            });
+            if let Some(st) = &status {
+                if !st.mysql.connected {
+                    ui.add_space(6.0);
+                    let text = if st.mysql.server_online {
+                        st.mysql.error.clone()
+                    } else {
+                        format!("MySQL 未连接：{}。请确认练习环境已启动（本地 MySQL 默认尝试端口 6033 / 3306）。", st.mysql.error)
+                    };
+                    tinted_frame(AMBER_SOFT, AMBER_SOFT_BORDER).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(RichText::new(text).size(12.2).color(AMBER));
+                    });
+                }
+            }
+            if !error.is_empty() {
+                ui.add_space(6.0);
+                tinted_frame(RED_SOFT, RED_SOFT_BORDER).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(RichText::new(&error).size(12.2).color(RED));
+                });
+            }
+        });
+        ui.add_space(12.0);
 
-            // ---- Step 1: current question
-            card_frame().show(ui, |ui| {
+        // ---- Left: question | Right: answer
+        let body_h = (ui.available_height() - 4.0).max(360.0);
+        let inner_h = (body_h - 74.0).max(260.0);
+
+        ui.columns(2, |cols| {
+            // ============================ Left: question
+            card_frame().show(&mut cols[0], |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    l_step_badge(ui, "1");
+                ui.set_min_height(body_h);
+                ui.horizontal_wrapped(|ui| {
+                    l_step_badge(ui, "题");
                     ui.label(RichText::new("当前题目").size(15.8).strong().color(TEXT));
                     if let Some(q) = &question {
-                        chip(ui, "MySQL 实操", VIOLET);
                         chip(ui, &format!("{} 项任务", q.tasks.len()), ACCENT);
                         if !q.database.is_empty() {
                             chip(ui, &q.database, CYAN);
+                        }
+                        if history {
+                            chip(ui, "上次收集 · 非实时", AMBER);
                         }
                     }
                 });
                 ui.add_space(6.0);
                 match &question {
                     Some(q) => {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&q.title).size(15.0).strong().color(TEXT));
-                            if history {
-                                chip(ui, "上次收集 · 非实时", AMBER);
-                            }
-                        });
-                        if !q.answer_folder.is_empty() {
-                            ui.add_space(2.0);
-                            ui.label(RichText::new(format!("答题文件夹：{}", q.answer_folder)).size(11.8).color(FAINT));
-                        }
-                        ui.add_space(6.0);
-                        render_mysql_question_details(ui, q, reset_scroll);
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.add_enabled_ui(ai_ready && !ai_running, |ui| {
-                                let ai_label = if ai_running {
-                                    let secs = ai_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
-                                    format!("AI 解析中… {secs}s")
-                                } else if ai_from_bank {
-                                    "重新 AI 解析（需联网）".to_string()
-                                } else {
-                                    "AI 解析（需联网）".to_string()
-                                };
-                                if l_secondary_btn(ui, &ai_label, if ai_running { 172.0 } else if ai_from_bank { 188.0 } else { 152.0 }).clicked() {
-                                    do_ai = true;
+                        egui::ScrollArea::vertical()
+                            .id_source("mysql_question_scroll_light")
+                            .auto_shrink([false, false])
+                            .max_height(inner_h)
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(&q.title).size(15.0).strong().color(TEXT));
+                                if !q.answer_folder.is_empty() {
+                                    ui.add_space(2.0);
+                                    ui.label(RichText::new(format!("答题文件夹：{}", q.answer_folder)).size(11.4).color(FAINT));
                                 }
+                                ui.add_space(8.0);
+                                render_mysql_question_details(ui, q);
                             });
-                            if let Some(ms) = ai_latency_ms {
-                                chip(ui, &format!("上次耗时 {:.1}s", ms as f64 / 1000.0), MUTED);
-                            }
-                            if ai_running {
-                                ui.spinner();
-                                ui.label(RichText::new("模型正在生成结构化解析与可执行步骤，请稍候").size(11.4).color(ACCENT_LIGHT));
-                            }
-                            if !ai_ready {
-                                ui.label(RichText::new("可选功能，未配置模型时可在「设置」填写 API Key；不影响下方参考解答与 SQL 练习台。").size(11.4).color(FAINT));
-                            }
-                        });
                     }
                     None => {
-                        ui.label(RichText::new(if loading { "正在读取 MySQL 当前题目…" } else { "还没有读取到题目。请先在 WLKS K_CLIENT.EXE 或 TTLX 学生端进入 MySQL 做题页，再点击右上角「读取当前题目」。" }).size(12.6).color(if loading { ACCENT_LIGHT } else { MUTED }));
+                        ui.add_space(18.0);
+                        ui.label(RichText::new(if loading {
+                            "正在读取 MySQL 当前题目…"
+                        } else {
+                            "还没有读取到题目。请先在天天乐学学生端或 WLKS K_CLIENT.EXE 进入 MySQL 做题页，再点击上方「一键智能答题」或「仅扫描」。"
+                        }).size(12.6).color(if loading { ACCENT_LIGHT } else { MUTED }));
                         if let Some(last) = self.questions.iter().find(|q| q.kind == "mysql_practical").cloned() {
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
+                            ui.add_space(10.0);
+                            ui.horizontal_wrapped(|ui| {
                                 if l_secondary_btn(ui, "载入上次收集的题目", 164.0).clicked() {
                                     do_load_last = Some(last.id.clone());
                                 }
@@ -208,163 +234,126 @@ impl TtlxApp {
                     }
                 }
             });
-            ui.add_space(12.0);
 
-            // ---- AI analysis (optional, collapsible)
-            if !self.wlks_ai_markdown.is_empty() {
-                card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(if ai_from_bank { "题库保存的 MySQL 解答" } else { "AI 解析" }).size(15.0).strong().color(TEXT));
-                        chip(ui, if ai_from_bank { "题库缓存 · 离线可套用" } else { "需联网" }, if ai_from_bank { GREEN } else { AMBER });
-                        if !self.wlks_ai_model.is_empty() {
-                            chip(ui, &self.wlks_ai_model, CYAN);
-                        }
-                        if ai_apply_ready {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.add_enabled_ui(!ai_applying, |ui| {
-                                    if l_primary_btn(ui, if ai_applying { "方案写入中…" } else if ai_from_bank { "应用题库答案" } else { "一键写入 AI 方案" }, ACCENT, 168.0).clicked() {
-                                        do_ai_begin_apply = true;
-                                    }
-                                });
-                            });
-                        }
-                    });
-                    if ai_apply_ready {
-                        if ai_from_bank {
-                            ui.label(RichText::new(format!("这是题库已保存的可执行方案：共 {} 步（含数据库 SQL / 答案文件）。现在无需联网、无需重新调用 AI，点击右上角「应用题库答案」并确认即可写入（原文件先备份）。", ai_plan_steps)).size(12.0).color(TEXT_SOFT));
-                        } else {
-                            ui.label(RichText::new(format!("AI 已生成可执行方案：共 {} 步，并已保存到题库。点击右上角可先确认、再写入练习数据库与答题文件（原文件先备份）。", ai_plan_steps)).size(12.0).color(TEXT_SOFT));
-                        }
-                    }
-                    ui.add_space(6.0);
-                    soft_frame().show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        egui::ScrollArea::vertical().id_source("wlks_ai_scroll_light").auto_shrink([false, false]).max_height(420.0).show(ui, |ui| {
-                            render_mysql_markdown(ui, &ai_markdown);
-                        });
-                    });
-                    if ai_apply_confirm {
-                        ui.add_space(8.0);
-                        tinted_frame(AMBER_SOFT, AMBER_SOFT_BORDER).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.label(RichText::new(if ai_from_bank { "确认应用题库保存的答案并写回？" } else { "确认执行 AI 方案并写回？" }).size(14.0).strong().color(AMBER));
-                            ui.add_space(3.0);
-                            ui.label(RichText::new(format!("将按{}执行 {} 步：在当前练习数据库执行 SQL，并把答案文件写入答题文件夹。", if ai_from_bank { "题库保存的解答" } else { " AI 方案" }, ai_plan_steps)).size(12.2).color(TEXT_SOFT));
-                            ui.label(RichText::new("原答题文件会先备份为 .bak-时间戳；数据库操作会立即提交。生成内容可能有误，且若数据库已经是上次应用后的状态，重复执行可能提示对象已存在，请确认后再执行。").size(12.2).color(TEXT_SOFT));
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                if l_primary_btn(ui, if ai_from_bank { "确认应用题库答案" } else { "确认执行 AI 方案" }, ACCENT, 168.0).clicked() {
-                                    do_ai_apply = true;
-                                }
-                                if l_secondary_btn(ui, "取消", 84.0).clicked() {
-                                    do_ai_cancel_apply = true;
-                                }
-                            });
-                        });
-                    }
-                    if let Some(res) = &ai_apply_result {
-                        ui.add_space(8.0);
-                        let (fill, border, accent) = if res.ok { (GREEN_SOFT, GREEN_SOFT_BORDER, GREEN) } else { (AMBER_SOFT, AMBER_SOFT_BORDER, AMBER) };
-                        tinted_frame(fill, border).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.label(RichText::new(if res.ok { if ai_from_bank { "√ 题库答案写入完成" } else { "√ AI 方案写入完成" } } else { "! 方案写入未完全成功" }).size(13.8).strong().color(accent));
-                            ui.label(RichText::new(&res.message).size(12.2).color(TEXT_SOFT));
-                            if !res.ok {
-                                for step in &res.results {
-                                    if !step.ok {
-                                        ui.label(RichText::new(format!("第 {} 步 · {}：{}", step.no, step.title, step.detail)).size(12.0).color(RED));
-                                    }
-                                }
-                            }
-                            if let Some(v) = &res.verification {
-                                ui.add_space(2.0);
-                                egui::CollapsingHeader::new(RichText::new(format!("查看执行详情 · {}/{} 项通过", v.checks.iter().filter(|c| c.ok).count(), v.checks.len())).size(12.0).color(accent))
-                                    .id_source("wlks_ai_apply_verify_light")
-                                    .default_open(!res.ok)
-                                    .show(ui, |ui| {
-                                        for c in &v.checks {
-                                            ui.horizontal(|ui| {
-                                                ui.label(RichText::new(if c.ok { "√" } else { "×" }).size(12.0).color(if c.ok { GREEN } else { RED }));
-                                                ui.label(RichText::new(&c.name).size(12.0).color(TEXT_SOFT));
-                                                if !c.ok && !c.detail.is_empty() {
-                                                    ui.label(RichText::new(&c.detail).size(11.0).color(FAINT));
-                                                }
-                                            });
-                                        }
-                                    });
-                            }
-                        });
-                    }
-                });
-                ui.add_space(12.0);
-            }
-
-            // ---- Step 2: worked guide
-            card_frame().show(ui, |ui| {
+            // ============================ Right: answer
+            card_frame().show(&mut cols[1], |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    l_step_badge(ui, "2");
-                    ui.label(RichText::new("参考解答").size(15.8).strong().color(TEXT));
-                    match &guide {
-                        Some(g) if g.available => {
-                            chip(ui, &format!("{} 步", g.steps.len()), ACCENT);
-                            chip(ui, "离线内置", GREEN);
-                        }
-                        _ => {}
+                ui.set_min_height(body_h);
+                ui.horizontal_wrapped(|ui| {
+                    l_step_badge(ui, "答");
+                    ui.label(RichText::new(if ai_from_bank { "解答 · 题库保存" } else { "解答 · 答案与解析" }).size(15.8).strong().color(TEXT));
+                    if ai_running {
+                        chip(ui, "生成中…", ACCENT);
+                    } else if ai_from_bank {
+                        chip(ui, "离线可套用", GREEN);
+                    } else if ai_apply_ready {
+                        chip(ui, "AI 方案 · 已存题库", CYAN);
                     }
-                    if let Some(g) = &guide {
-                        if g.available {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if applying {
-                                    ui.label(RichText::new("正在执行参考解答…").size(12.4).color(ACCENT_LIGHT));
-                                } else if l_primary_btn(ui, "一键应用参考解答", ACCENT, 164.0).clicked() {
-                                    do_begin_apply = true;
+                    if !ai_model.is_empty() && !ai_running {
+                        chip(ui, &ai_model, CYAN);
+                    }
+                    if let Some(ms) = ai_latency_ms {
+                        if !ai_running {
+                            chip(ui, &format!("耗时 {:.1}s", ms as f64 / 1000.0), MUTED);
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ai_apply_ready && !ai_running {
+                            ui.add_enabled_ui(!ai_applying, |ui| {
+                                if l_primary_btn(ui, if ai_applying { "写入中…" } else if ai_from_bank { "应用题库答案" } else { "写入答案" }, ACCENT, 128.0).clicked() {
+                                    do_ai_begin_apply = true;
                                 }
                             });
                         }
-                    }
+                    });
                 });
-                ui.add_space(4.0);
-                match &guide {
-                    Some(g) if g.available => {
-                        ui.label(RichText::new("按 1–9 顺序展开每一步，先看讲解再对照 SQL；也可以点右上角「一键应用参考解答」自动完成全部步骤（会先让你确认，并自动备份原答题文件）。").size(12.0).color(TEXT_SOFT));
-                        if !g.answer_folder.is_empty() {
-                            ui.add_space(2.0);
-                            ui.label(RichText::new(format!("目标数据库：{} · 答题文件夹：{}", g.database, g.answer_folder)).size(11.4).color(FAINT));
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .id_source("mysql_answer_scroll_light")
+                    .auto_shrink([false, false])
+                    .max_height(inner_h)
+                    .show(ui, |ui| {
+                        if ai_running {
+                            ui.add_space(16.0);
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(RichText::new("正在生成结构化解答与可执行步骤，请稍候…").size(13.0).color(ACCENT_LIGHT));
+                            });
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("首次解题通常需要 30–120 秒；成功后会保存到题库，下次相同题目直接离线套用，无需再调用 AI。").size(11.8).color(MUTED));
+                        } else if ai_markdown.is_empty() && ai_steps.is_empty() {
+                            ui.add_space(12.0);
+                            soft_frame().show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(RichText::new("还没有解答").size(14.0).strong().color(TEXT_SOFT));
+                                ui.add_space(4.0);
+                                ui.label(RichText::new("点击上方「一键智能答题」或「仅解题」：先查本地题库，命中就直接离线套用；未命中再调用 AI，并自动保存到题库。").size(12.2).color(MUTED));
+                                ui.add_space(4.0);
+                                ui.label(RichText::new("也可以点「仅扫描」只读取并收集当前题目，稍后再解题。").size(12.0).color(FAINT));
+                            });
+                            if !ai_ready {
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("当前未配置 AI 模型：仍可读取题目、查看题库已保存答案；需要首次 AI 解题时请到「设置」填写 API Key。").size(11.6).color(FAINT));
+                            }
+                        } else {
+                            if ai_apply_ready {
+                                let desc = if ai_from_bank {
+                                    format!("题库已保存的可执行方案：共 {} 步（含数据库 SQL / 答案文件），无需联网即可直接套用。点击右上角「应用题库答案」确认后写入。", ai_plan_steps)
+                                } else {
+                                    format!("已生成可执行方案：共 {} 步，并已保存到题库。点击右上角「写入答案」确认后执行数据库 SQL 并写回答题文件（原文件先备份）。", ai_plan_steps)
+                                };
+                                tinted_frame(if ai_from_bank { GREEN_SOFT } else { CYAN_SOFT }, if ai_from_bank { GREEN_SOFT_BORDER } else { CYAN_SOFT_BORDER }).show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.label(RichText::new(desc).size(12.0).color(TEXT_SOFT));
+                                });
+                                ui.add_space(8.0);
+                            }
+                            if !ai_steps.is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(format!("可执行步骤（按题号分区 · {} 步）", ai_steps.len())).size(13.2).strong().color(TEXT));
+                                    chip(ui, "SQL 写入数据库 · 文件写入答题文件夹", MUTED);
+                                });
+                                ui.add_space(4.0);
+                                render_mysql_plan_steps(ui, &ai_steps);
+                                ui.add_space(8.0);
+                            }
+                            if !ai_markdown.is_empty() {
+                                ui.label(RichText::new("解析说明").size(13.2).strong().color(TEXT));
+                                ui.add_space(4.0);
+                                soft_frame().show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    render_mysql_markdown(ui, &ai_markdown);
+                                });
+                            }
                         }
 
-                        if confirm {
-                            ui.add_space(8.0);
+                        if ai_apply_confirm {
+                            ui.add_space(10.0);
                             tinted_frame(AMBER_SOFT, AMBER_SOFT_BORDER).show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
-                                ui.label(RichText::new("确认写入练习数据库与答题文件夹？").size(14.0).strong().color(AMBER));
+                                ui.label(RichText::new(if ai_from_bank { "确认应用题库保存的答案并写回？" } else { "确认执行方案并写回？" }).size(14.0).strong().color(AMBER));
                                 ui.add_space(3.0);
-                                ui.label(RichText::new("将依次执行 9 步：创建/修正 t_admin、写入司机 10031、更新 10019 线路、删除发车记录 10012、创建视图 v_attendance、创建触发器 driver_delete 与存储过程 pro_GetDriverName，并写入 tj11.txt、tj12.txt、trigger.txt、procedure.txt。").size(12.2).color(TEXT_SOFT));
-                                ui.label(RichText::new("原答题文件会先备份为 .bak-时间戳；数据库操作会立即提交到当前练习 MySQL。").size(12.2).color(TEXT_SOFT));
+                                ui.label(RichText::new(format!("将按{}执行 {} 步：在当前练习数据库执行 SQL，并把答案文件写入答题文件夹。", if ai_from_bank { "题库保存的解答" } else { " AI 方案" }, ai_plan_steps)).size(12.2).color(TEXT_SOFT));
+                                ui.label(RichText::new("原答题文件会先备份为 .bak-时间戳；数据库操作会立即提交。若数据库已是上次应用后的状态，重复执行可能提示对象已存在。").size(12.2).color(TEXT_SOFT));
                                 ui.add_space(8.0);
                                 ui.horizontal(|ui| {
-                                    if l_primary_btn(ui, "确认执行并写回", ACCENT, 168.0).clicked() {
-                                        do_apply = true;
+                                    if l_primary_btn(ui, if ai_from_bank { "确认应用题库答案" } else { "确认执行并写回" }, ACCENT, 168.0).clicked() {
+                                        do_ai_apply = true;
                                     }
                                     if l_secondary_btn(ui, "取消", 84.0).clicked() {
-                                        do_cancel_apply = true;
+                                        do_ai_cancel_apply = true;
                                     }
                                 });
                             });
                         }
-
-                        if let Some(res) = &apply_result {
-                            ui.add_space(8.0);
+                        if let Some(res) = &ai_apply_result {
+                            ui.add_space(10.0);
                             let (fill, border, accent) = if res.ok { (GREEN_SOFT, GREEN_SOFT_BORDER, GREEN) } else { (AMBER_SOFT, AMBER_SOFT_BORDER, AMBER) };
                             tinted_frame(fill, border).show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(if res.ok { "√ 执行完成 · 校验通过" } else { "! 执行未完全通过" }).size(13.8).strong().color(accent));
-                                    ui.label(RichText::new(&res.message).size(12.2).color(TEXT_SOFT));
-                                });
+                                ui.label(RichText::new(if res.ok { if ai_from_bank { "√ 题库答案写入完成" } else { "√ 方案写入完成" } } else { "! 方案写入未完全成功" }).size(13.8).strong().color(accent));
+                                ui.label(RichText::new(&res.message).size(12.2).color(TEXT_SOFT));
                                 if !res.ok {
-                                    ui.add_space(4.0);
                                     for step in &res.results {
                                         if !step.ok {
                                             ui.label(RichText::new(format!("第 {} 步 · {}：{}", step.no, step.title, step.detail)).size(12.0).color(RED));
@@ -373,125 +362,51 @@ impl TtlxApp {
                                 }
                                 if let Some(v) = &res.verification {
                                     ui.add_space(2.0);
-                                    egui::CollapsingHeader::new(RichText::new(format!("查看校验详情 · {}/{} 项通过", v.checks.iter().filter(|c| c.ok).count(), v.checks.len())).size(12.0).color(accent))
-                                        .id_source("wlks_apply_verify_light")
+                                    egui::CollapsingHeader::new(RichText::new(format!("查看写入详情 · {}/{} 项通过", v.checks.iter().filter(|c| c.ok).count(), v.checks.len())).size(12.0).color(accent))
+                                        .id_source("wlks_ai_apply_verify_light")
                                         .default_open(!res.ok)
                                         .show(ui, |ui| {
                                             for c in &v.checks {
-                                                ui.horizontal(|ui| {
-                                                    ui.label(RichText::new(if c.ok { "√" } else { "×" }).size(12.0).color(if c.ok { GREEN } else { RED }));
-                                                    ui.label(RichText::new(&c.name).size(12.0).color(TEXT_SOFT));
-                                                    if !c.ok && !c.detail.is_empty() {
-                                                        ui.label(RichText::new(truncate_chars(&c.detail, 48)).size(11.0).color(FAINT));
-                                                    }
-                                                });
+                                                render_mysql_check_row(ui, &c.name, c.ok, &c.detail);
                                             }
                                         });
                                 }
                             });
                         }
-
-                        ui.add_space(8.0);
-                        for step in &g.steps {
-                            let kind_hint = match step.kind.as_str() {
-                                "sql" => "SQL 操作",
-                                "file" => "写答案文件",
-                                _ => "SQL + 答案文件",
-                            };
-                            let title = format!("第 {} 步 · {}  （{}）", step.no, step.title, kind_hint);
-                            egui::CollapsingHeader::new(RichText::new(title).size(13.2).strong().color(TEXT))
-                                .id_source(("wlks_guide_step_light", step.no))
-                                .default_open(false)
-                                .show(ui, |ui| {
-                                    ui.add_space(2.0);
-                                    ui.add(egui::Label::new(RichText::new(&step.explain).size(12.4).color(TEXT_SOFT)).wrap());
-                                    if !step.sql_display.is_empty() {
-                                        ui.add_space(6.0);
-                                        egui::Frame::none().fill(INPUT).rounding(egui::Rounding::same(8.0)).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
-                                            ui.set_min_width(ui.available_width());
-                                            ui.label(RichText::new(&step.sql_display).monospace().size(12.0).color(TEXT));
-                                        });
+                        if let Some(v) = &verify_result {
+                            ui.add_space(10.0);
+                            let (fill, border, accent) = if v.ok { (GREEN_SOFT, GREEN_SOFT_BORDER, GREEN) } else { (AMBER_SOFT, AMBER_SOFT_BORDER, AMBER) };
+                            tinted_frame(fill, border).show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                let passed = v.checks.iter().filter(|c| c.ok).count();
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(if v.ok { "√ 回读校验通过" } else { "! 回读校验未完全通过" }).size(13.8).strong().color(accent));
+                                    chip(ui, &format!("{}/{} 项", passed, v.checks.len()), accent);
+                                    if let Some(port) = v.port {
+                                        chip(ui, &format!("MySQL :{}", port), MUTED);
                                     }
-                                    if let Some(file) = &step.file {
-                                        ui.add_space(6.0);
-                                        ui.label(RichText::new(format!("要写入的答案文件：{}", file)).size(11.8).strong().color(AMBER));
-                                        if let Some(content) = &step.content {
-                                            ui.add_space(3.0);
-                                            egui::Frame::none().fill(INPUT).rounding(egui::Rounding::same(8.0)).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
-                                                ui.set_min_width(ui.available_width());
-                                                ui.label(RichText::new(content.trim_matches('\n')).monospace().size(12.0).color(TEXT));
-                                            });
-                                        }
-                                    }
-                                    ui.add_space(4.0);
                                 });
+                                ui.add_space(4.0);
+                                for c in &v.checks {
+                                    render_mysql_check_row(ui, &c.name, c.ok, &c.detail);
+                                }
+                            });
                         }
-                    }
-                    Some(g) if !g.message.is_empty() => {
-                        ui.label(RichText::new(&g.message).size(12.4).color(MUTED));
-                    }
-                    _ => {
-                        ui.label(RichText::new("读取题目后，这里会显示分步参考解答（离线内置）。").size(12.4).color(MUTED));
-                    }
-                }
-            });
-            ui.add_space(12.0);
-
-            // ---- Step 3: SQL runner
-            card_frame().show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    l_step_badge(ui, "3");
-                    ui.label(RichText::new("自己练一练").size(15.8).strong().color(TEXT));
-                    chip(ui, "SQL 练习台", ACCENT);
-                    chip(ui, "无需联网", GREEN);
-                    if let Some(st) = &status {
-                        if st.mysql.connected {
-                            chip(ui, &format!("{} · :{}", st.mysql.database, st.mysql.port.unwrap_or(0)), GREEN);
-                        } else if st.mysql.server_online {
-                            chip(ui, &format!("缺少数据库 {}", st.mysql.database), AMBER);
-                        } else {
-                            chip(ui, "MySQL 未连接", RED);
+                        if let Some(path) = &report_path {
+                            ui.add_space(10.0);
+                            tinted_frame(VIOLET_SOFT, VIOLET_SOFT_BORDER).show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("√ 实操报告已生成").size(13.8).strong().color(VIOLET));
+                                    if l_secondary_btn(ui, "打开报告", 88.0).clicked() {
+                                        do_open_report = true;
+                                    }
+                                });
+                                ui.label(RichText::new(path).size(11.2).color(FAINT));
+                            });
                         }
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_enabled_ui(!sql_running && !self.wlks_sql.trim().is_empty(), |ui| {
-                            if l_primary_btn(ui, if sql_running { "执行中…" } else { "▶  执行 SQL" }, ACCENT, 118.0).clicked() {
-                                do_sql = true;
-                            }
-                        });
                     });
-                });
-                ui.add_space(4.0);
-                ui.label(RichText::new("自己动手写 SQL 并立即看到结果。只对当前练习 MySQL 生效；建议先用 SELECT 观察数据，再练习 UPDATE / DELETE / 建表等。").size(12.0).color(TEXT_SOFT));
-                ui.add_space(6.0);
-                egui::ScrollArea::both().id_source("wlks_sql_editor_light").auto_shrink([false, false]).max_height(130.0).show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.wlks_sql)
-                            .code_editor()
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(4)
-                            .margin(egui::Margin::same(8.0))
-                            .hint_text("例如：SELECT * FROM t_bus LIMIT 10;"),
-                    );
-                });
-                if let Some(out) = &sql_output {
-                    ui.add_space(8.0);
-                    let (fill, border) = if sql_ok { (Color32::from_rgb(247, 248, 251), BORDER) } else { (RED_SOFT, RED_SOFT_BORDER) };
-                    tinted_frame(fill, border).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        egui::ScrollArea::both().id_source("wlks_sql_output_light").auto_shrink([false, false]).max_height(190.0).show(ui, |ui| {
-                            ui.label(RichText::new(out).monospace().size(12.0).color(if sql_ok { TEXT_SOFT } else { RED }));
-                        });
-                    });
-                }
             });
-            ui.add_space(12.0);
-            if reset_scroll {
-                // Keep the freshly loaded question anchored at the top for a few frames,
-                // so focus changes in child widgets cannot leave the page half-scrolled.
-                ui.scroll_to_rect(anchor_rect, Some(Align::TOP));
-            }
         });
 
         if self.wlks_ai_running {
@@ -503,8 +418,11 @@ impl TtlxApp {
         if do_read {
             self.wlks_read();
         }
-        if do_ai {
-            self.wlks_ai_analyze();
+        if do_one_click {
+            self.wlks_one_click();
+        }
+        if do_solve {
+            self.wlks_solve_begin();
         }
         if do_ai_begin_apply {
             self.wlks_ai_begin_apply();
@@ -515,17 +433,17 @@ impl TtlxApp {
         if do_ai_cancel_apply {
             self.wlks_ai_apply_confirm = false;
         }
-        if do_begin_apply {
-            self.wlks_begin_apply();
+        if do_verify {
+            self.wlks_verify();
         }
-        if do_apply {
-            self.wlks_do_apply();
+        if do_report {
+            self.wlks_report();
         }
-        if do_cancel_apply {
-            self.wlks_apply_confirm = false;
-        }
-        if do_sql {
-            self.wlks_run_sql();
+        if do_open_report {
+            if let Some(path) = &self.wlks_report_path {
+                let path = path.clone();
+                self.open_path(&path);
+            }
         }
         if let Some(qid) = do_load_last {
             self.wlks_load_collected(&qid);
@@ -578,60 +496,128 @@ fn mysql_intro_text(q: &FlatQuestion) -> String {
     }
 }
 
-fn render_mysql_question_details(ui: &mut egui::Ui, q: &FlatQuestion, reset_scroll: bool) {
-    let heading = if q.tasks.is_empty() {
-        "题目说明（完整题干）".to_string()
-    } else {
-        format!("题目说明与全部任务（{} 项 · 已按题号整理）", q.tasks.len())
-    };
-    egui::CollapsingHeader::new(RichText::new(heading).size(13.0).strong().color(ACCENT_LIGHT))
-        .id_source("wlks_stem_fold_light")
-        .default_open(true)
-        .show(ui, |ui| {
-            let mut details_scroll = egui::ScrollArea::vertical()
-                .id_source("wlks_stem_scroll_light")
-                .auto_shrink([false, false])
-                .max_height(430.0);
-            if reset_scroll {
-                details_scroll = details_scroll.vertical_scroll_offset(0.0);
-            }
-            details_scroll.show(ui, |ui| {
-                let intro = mysql_intro_text(q);
-                if !intro.is_empty() {
-                    ui.label(RichText::new("其他内容 · 题目说明 / 数据库信息").size(12.3).strong().color(ACCENT_LIGHT));
-                    ui.add_space(3.0);
-                    soft_frame().show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.add(egui::Label::new(RichText::new(&intro).size(12.2).color(TEXT_SOFT)).wrap());
-                    });
-                    ui.add_space(8.0);
-                }
-                if q.tasks.is_empty() {
-                    if intro.is_empty() {
-                        soft_frame().show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.add(egui::Label::new(RichText::new(&q.stem).size(12.2).color(TEXT_SOFT)).wrap());
-                        });
+fn render_mysql_question_details(ui: &mut egui::Ui, q: &FlatQuestion) {
+    let intro = mysql_intro_text(q);
+    if !intro.is_empty() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("题目说明").size(13.2).strong().color(ACCENT_LIGHT));
+            chip(ui, "数据库信息 / 其他内容", MUTED);
+        });
+        ui.add_space(4.0);
+        egui::Frame::none()
+            .fill(CARD_ALT)
+            .rounding(egui::Rounding::same(10.0))
+            .inner_margin(egui::Margin::same(12.0))
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.add(egui::Label::new(RichText::new(&intro).size(12.4).color(TEXT_SOFT)).wrap());
+            });
+        ui.add_space(10.0);
+    }
+    if q.tasks.is_empty() {
+        if intro.is_empty() {
+            soft_frame().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.add(egui::Label::new(RichText::new(&q.stem).size(12.4).color(TEXT_SOFT)).wrap());
+            });
+        }
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("全部任务（按题号分区 · {} 项）", q.tasks.len())).size(13.2).strong().color(ACCENT_LIGHT));
+    });
+    ui.add_space(4.0);
+    for task in &q.tasks {
+        egui::Frame::none()
+            .fill(Color32::WHITE)
+            .rounding(egui::Rounding::same(10.0))
+            .inner_margin(egui::Margin::same(12.0))
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(48.0, 24.0), Sense::hover());
+                    ui.painter().rect_filled(rect, egui::Rounding::same(12.0), ACCENT_SOFT);
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, format!("题目 {:02}", task.no), FontId::new(11.5, FontFamily::Proportional), ACCENT_LIGHT);
+                    ui.add_space(2.0);
+                });
+                ui.add_space(5.0);
+                ui.add(egui::Label::new(RichText::new(task.text.trim()).size(12.6).color(TEXT_SOFT)).wrap());
+            });
+        ui.add_space(6.0);
+    }
+}
+
+fn render_mysql_plan_steps(ui: &mut egui::Ui, steps: &[serde_json::Value]) {
+    for step in steps {
+        let no = step.get("no").and_then(|v| v.as_i64()).unwrap_or(0);
+        let title = step.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let sql: Vec<String> = step
+            .get("sql")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        let file = step.get("file").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let content = step.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        egui::Frame::none()
+            .fill(Color32::WHITE)
+            .rounding(egui::Rounding::same(10.0))
+            .inner_margin(egui::Margin::same(12.0))
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    l_step_badge(ui, &no.to_string());
+                    ui.label(RichText::new(format!("第 {} 题 · {}", no, if title.is_empty() { "操作步骤" } else { &title })).size(13.4).strong().color(TEXT));
+                    if !sql.is_empty() {
+                        chip(ui, &format!("SQL {} 条", sql.len()), ACCENT);
                     }
-                } else {
-                    ui.label(RichText::new(format!("全部任务（逐题分开 · {} 项）", q.tasks.len())).size(12.3).strong().color(ACCENT_LIGHT));
-                    ui.add_space(4.0);
-                    for task in &q.tasks {
+                    if !file.is_empty() {
+                        chip(ui, &format!("文件 {}", file), AMBER);
+                    }
+                });
+                for stmt in &sql {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("SQL · 写入 MySQL 数据库").size(11.0).color(MUTED));
+                    ui.add_space(2.0);
+                    egui::Frame::none()
+                        .fill(INPUT)
+                        .rounding(egui::Rounding::same(8.0))
+                        .inner_margin(egui::Margin::same(10.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.add(egui::Label::new(RichText::new(stmt.trim()).monospace().size(12.0).color(TEXT)).wrap());
+                        });
+                }
+                if !file.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(format!("答案文件 · {}（写入答题文件夹）", file)).size(11.0).color(AMBER));
+                    if !content.trim().is_empty() {
+                        ui.add_space(2.0);
                         egui::Frame::none()
-                            .fill(CARD_ALT)
+                            .fill(INPUT)
                             .rounding(egui::Rounding::same(8.0))
-                            .inner_margin(egui::Margin::same(9.0))
+                            .inner_margin(egui::Margin::same(10.0))
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
-                                ui.label(RichText::new(format!("题目 {:02}", task.no)).size(12.4).strong().color(ACCENT_LIGHT));
-                                ui.add_space(3.0);
-                                ui.add(egui::Label::new(RichText::new(task.text.trim()).size(12.4).color(TEXT_SOFT)).wrap());
+                                ui.add(egui::Label::new(RichText::new(content.trim_matches('\n')).monospace().size(12.0).color(TEXT)).wrap());
                             });
-                        ui.add_space(5.0);
                     }
                 }
             });
-        });
+        ui.add_space(6.0);
+    }
+}
+
+fn render_mysql_check_row(ui: &mut egui::Ui, name: &str, ok: bool, detail: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(if ok { "√" } else { "×" }).size(12.2).strong().color(if ok { GREEN } else { RED }));
+        ui.label(RichText::new(name).size(12.2).color(TEXT_SOFT));
+        if !ok && !detail.is_empty() {
+            ui.label(RichText::new(format!("（{}）", truncate_chars(detail, 56))).size(11.2).color(FAINT));
+        }
+    });
 }
 
 fn markdown_is_rule(line: &str) -> bool {

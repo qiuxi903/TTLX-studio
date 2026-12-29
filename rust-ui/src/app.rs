@@ -10,7 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const APP_TITLE: &str = "TTLX Studio · 智能练习助手";
-const APP_VERSION: &str = "1.3.1";
+const APP_VERSION: &str = "1.4.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -20,6 +20,7 @@ enum Tab {
     Bank,
     Tools,
     Settings,
+    About,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,7 +45,10 @@ enum Pending {
     WlksApply,
     WlksSql,
     WlksAi,
+    WlksSolve,
     WlksAiApply,
+    WlksVerify,
+    WlksReport,
     GuardStart,
     GuardStop,
     CodecOpen,
@@ -183,6 +187,15 @@ pub struct TtlxApp {
     wlks_error: String,
     mysql_scroll_reset: u8,
     wlks_history: bool,
+    wlks_ai_steps: Vec<serde_json::Value>,
+    wlks_verify_result: Option<WlksVerification>,
+    wlks_report_path: Option<String>,
+    wlks_report_markdown: String,
+    wlks_report_running: bool,
+    wlks_verifying: bool,
+    wlks_one_click: bool,
+    wlks_chain: bool,
+    client_flags: ClientFlags,
 
     // toolbox
     tool: ToolKind,
@@ -220,6 +233,7 @@ impl TtlxApp {
             "bank" => Tab::Bank,
             "tools" => Tab::Tools,
             "settings" => Tab::Settings,
+            "about" => Tab::About,
             _ => Tab::Overview,
         };
         let initial_tool = match std::env::var("TTLX_UI_TOOL").unwrap_or_default().to_lowercase().as_str() {
@@ -307,6 +321,15 @@ impl TtlxApp {
             wlks_error: String::new(),
             mysql_scroll_reset: 0,
             wlks_history: false,
+            wlks_ai_steps: Vec::new(),
+            wlks_verify_result: None,
+            wlks_report_path: None,
+            wlks_report_markdown: String::new(),
+            wlks_report_running: false,
+            wlks_verifying: false,
+            wlks_one_click: false,
+            wlks_chain: false,
+            client_flags: ClientFlags::default(),
             tool: initial_tool,
             guard: EdgeGuardStatus::default(),
             guard_starting: false,
@@ -497,7 +520,7 @@ impl TtlxApp {
         // These pending kinds write their own, more specific error line below;
         // avoid showing the same failure twice ("操作失败" + "WLKS 读取失败" /
         // "AI 解析失败").
-        let has_own_error_log = matches!(pending, Some(Pending::WlksRead) | Some(Pending::WlksAi) | Some(Pending::WlksAiApply));
+        let has_own_error_log = matches!(pending, Some(Pending::WlksRead) | Some(Pending::WlksAi) | Some(Pending::WlksSolve) | Some(Pending::WlksAiApply));
         if !quiet_wlks_missing && !has_own_error_log {
             self.push_log(LogLevel::Error, format!("操作失败：{}", msg));
         }
@@ -518,6 +541,7 @@ impl TtlxApp {
             }
             Some(Pending::WlksRead) => {
                 self.wlks_loading = false;
+                self.wlks_one_click = false;
                 self.wlks_error = msg.clone();
                 // Never leave an old question / guide on screen after a failed read.
                 self.wlks_question = None;
@@ -563,11 +587,41 @@ impl TtlxApp {
                 self.push_log(LogLevel::Error, format!("AI 解析失败：{}", msg));
                 self.toast(ToastKind::Error, msg);
             }
+            Some(Pending::WlksSolve) => {
+                self.wlks_chain = false;
+                self.wlks_ai_running = false;
+                self.wlks_ai_started = None;
+                self.wlks_ai_latency_ms = None;
+                self.wlks_ai_from_bank = false;
+                self.wlks_ai_apply_ready = false;
+                self.wlks_ai_apply_confirm = false;
+                self.wlks_ai_plan_steps = 0;
+                self.wlks_ai_steps.clear();
+                self.wlks_one_click = false;
+                self.wlks_error = msg.clone();
+                self.push_log(LogLevel::Error, format!("MySQL 解题失败：{}", msg));
+                self.toast(ToastKind::Error, msg);
+            }
             Some(Pending::WlksAiApply) => {
+                self.wlks_chain = false;
                 self.wlks_ai_applying = false;
                 self.wlks_ai_apply_confirm = false;
                 self.wlks_error = msg.clone();
                 self.push_log(LogLevel::Error, format!("AI 方案写入失败：{}", msg));
+                self.toast(ToastKind::Error, msg);
+            }
+            Some(Pending::WlksVerify) => {
+                self.wlks_chain = false;
+                self.wlks_verifying = false;
+                self.wlks_error = msg.clone();
+                self.push_log(LogLevel::Warn, format!("回读校验：{}", msg));
+                self.toast(ToastKind::Warn, msg);
+            }
+            Some(Pending::WlksReport) => {
+                self.wlks_chain = false;
+                self.wlks_report_running = false;
+                self.wlks_error = msg.clone();
+                self.push_log(LogLevel::Error, format!("生成报告失败：{}", msg));
                 self.toast(ToastKind::Error, msg);
             }
             Some(Pending::CodecOpen) => {
@@ -593,11 +647,59 @@ impl TtlxApp {
         }
     }
 
+    fn handle_wlks_solution(&mut self, data: Value) {
+        self.wlks_ai_running = false;
+        self.wlks_ai_started = None;
+        self.wlks_ai_latency_ms = data["latency_ms"].as_u64();
+        self.wlks_ai_from_bank = data["from_bank"].as_bool().unwrap_or(false);
+        self.wlks_ai_apply_ready = data["apply_ready"].as_bool().unwrap_or(false);
+        self.wlks_ai_plan_steps = data["plan_steps"].as_u64().unwrap_or(0) as usize;
+        self.wlks_ai_apply_confirm = false;
+        self.wlks_ai_apply_result = None;
+        self.wlks_verify_result = None;
+        self.wlks_report_path = None;
+        self.wlks_report_markdown.clear();
+        self.wlks_ai_steps = data["steps"].as_array().cloned().unwrap_or_default();
+        if let Some(md) = data["markdown"].as_str() {
+            self.wlks_ai_markdown = md.to_string();
+            self.wlks_ai_model = data["model"].as_str().unwrap_or("").to_string();
+            let saved = data["answer_saved"].as_bool().unwrap_or(false);
+            if let Some(err) = data["save_error"].as_str().filter(|s| !s.is_empty()) {
+                self.push_log(LogLevel::Warn, format!("MySQL 解答未能保存到题库：{}", err));
+            }
+            if self.wlks_ai_apply_ready {
+                if self.wlks_ai_from_bank {
+                    self.push_log(LogLevel::Success, format!("已从题库载入保存的 MySQL 解答（{} 步），可直接离线套用", self.wlks_ai_plan_steps));
+                } else if saved {
+                    self.push_log(LogLevel::Success, format!("MySQL 解题完成，已生成 {} 步方案并保存到题库；下次相同题目可离线直接套用", self.wlks_ai_plan_steps));
+                    self.toast(ToastKind::Success, "解题完成，已保存到题库");
+                } else {
+                    self.push_log(LogLevel::Success, format!("MySQL 解题完成，已生成可一键写入的 {} 步方案（未保存到题库）", self.wlks_ai_plan_steps));
+                    self.toast(ToastKind::Success, "解题完成，可一键写入");
+                }
+            } else if !md.is_empty() {
+                self.push_log(LogLevel::Info, "MySQL 解题完成，但当前没有可执行方案");
+                self.toast(ToastKind::Info, "没有可执行方案");
+            }
+        }
+        if self.wlks_one_click {
+            self.wlks_one_click = false;
+            if self.wlks_ai_apply_ready && self.auto_answer {
+                self.wlks_chain = true;
+                self.wlks_ai_apply_confirm = true;
+                self.wlks_ai_do_apply();
+            } else if self.wlks_ai_apply_ready {
+                self.wlks_ai_apply_confirm = true;
+            }
+        }
+    }
+
     fn handle_response(&mut self, kind: Pending, data: Value) {
         match kind {
             Pending::Status => {
                 if let Ok(st) = serde_json::from_value::<AgentStatus>(data) {
                     self.guard = st.edge_guard.clone();
+                    self.client_flags = st.clients.clone();
                     self.status = Some(st);
                 }
             }
@@ -692,6 +794,16 @@ impl TtlxApp {
             }
             Pending::WlksStatus => {
                 if let Ok(st) = serde_json::from_value::<WlksStatus>(data) {
+                    self.client_flags.ttlx_running = st.ttlx_running;
+                    self.client_flags.wlks_running = st.wlks_running;
+                    if let Some(c) = st.mysql_clients.iter().find(|c| c.kind == "ttlx") {
+                        self.client_flags.ttlx_pid = c.pid;
+                        self.client_flags.ttlx_name = c.name.clone();
+                    }
+                    if let Some(c) = st.mysql_clients.iter().find(|c| c.kind == "wlks") {
+                        self.client_flags.wlks_pid = c.pid;
+                        self.client_flags.wlks_name = c.name.clone();
+                    }
                     self.wlks_status = Some(st);
                 }
             }
@@ -710,6 +822,10 @@ impl TtlxApp {
                         self.wlks_ai_apply_confirm = false;
                         self.wlks_ai_apply_result = None;
                         self.wlks_ai_from_bank = false;
+                        self.wlks_ai_steps.clear();
+                        self.wlks_verify_result = None;
+                        self.wlks_report_path = None;
+                        self.wlks_report_markdown.clear();
                         let qid = q.id.clone();
                         let title = q.title.clone();
                         let tasks = q.tasks.len();
@@ -725,9 +841,11 @@ impl TtlxApp {
                         } else {
                             self.toast(ToastKind::Success, format!("已读取并收集当前题目（{} 项任务）", tasks));
                         }
-                        self.send("wlks_guide", json!({"question_id": qid}), Pending::WlksGuide);
                         self.send("get_questions", json!({}), Pending::Questions);
                         self.send("wlks_status", json!({}), Pending::WlksStatus);
+                        if self.wlks_one_click {
+                            self.wlks_solve_begin();
+                        }
                     }
                     Err(e) => {
                         self.wlks_error = format!("解析题目数据失败：{}", e);
@@ -784,35 +902,8 @@ impl TtlxApp {
                 }
                 self.send("wlks_status", json!({}), Pending::WlksStatus);
             }
-            Pending::WlksAi => {
-                self.wlks_ai_running = false;
-                self.wlks_ai_started = None;
-                self.wlks_ai_latency_ms = data["latency_ms"].as_u64();
-                self.wlks_ai_from_bank = false;
-                self.wlks_ai_apply_ready = data["apply_ready"].as_bool().unwrap_or(false);
-                self.wlks_ai_plan_steps = data["plan_steps"].as_u64().unwrap_or(0) as usize;
-                self.wlks_ai_apply_confirm = false;
-                self.wlks_ai_apply_result = None;
-                if let Some(md) = data["markdown"].as_str() {
-                    self.wlks_ai_markdown = md.to_string();
-                    self.wlks_ai_model = data["model"].as_str().unwrap_or("").to_string();
-                    let saved = data["answer_saved"].as_bool().unwrap_or(false);
-                    if let Some(err) = data["save_error"].as_str().filter(|s| !s.is_empty()) {
-                        self.push_log(LogLevel::Warn, format!("MySQL 解答未能保存到题库：{}", err));
-                    }
-                    if self.wlks_ai_apply_ready {
-                        if saved {
-                            self.push_log(LogLevel::Success, format!("AI 解析完成，已生成 {} 步方案并保存到题库；下次相同题目可离线直接套用", self.wlks_ai_plan_steps));
-                            self.toast(ToastKind::Success, "AI 解析完成，已保存到题库");
-                        } else {
-                            self.push_log(LogLevel::Success, format!("AI 解析完成，已生成可一键写入的 {} 步方案（未保存到题库）", self.wlks_ai_plan_steps));
-                            self.toast(ToastKind::Success, "AI 解析完成，可一键写入");
-                        }
-                    } else {
-                        self.push_log(LogLevel::Warn, "AI 解析完成，但未能生成可执行方案，可重新解析");
-                        self.toast(ToastKind::Warn, "AI 解析完成，但没有可执行方案");
-                    }
-                }
+            Pending::WlksAi | Pending::WlksSolve => {
+                self.handle_wlks_solution(data);
             }
             Pending::WlksAiApply => {
                 self.wlks_ai_applying = false;
@@ -829,7 +920,49 @@ impl TtlxApp {
                         self.toast(ToastKind::Warn, msg);
                     }
                     self.send("wlks_status", json!({}), Pending::WlksStatus);
+                    if self.wlks_chain {
+                        if ok {
+                            self.wlks_verify();
+                        } else {
+                            self.wlks_chain = false;
+                        }
+                    }
                 }
+            }
+            Pending::WlksVerify => {
+                self.wlks_verifying = false;
+                if let Ok(v) = serde_json::from_value::<WlksVerification>(data) {
+                    let ok = v.ok;
+                    let msg = v.message.clone();
+                    self.wlks_verify_result = Some(v);
+                    if ok {
+                        self.push_log(LogLevel::Success, format!("MySQL 回读校验：{}", msg));
+                        self.toast(ToastKind::Success, msg);
+                    } else {
+                        self.push_log(LogLevel::Warn, format!("MySQL 回读校验：{}", msg));
+                        self.toast(ToastKind::Warn, msg);
+                    }
+                    if self.wlks_chain {
+                        self.wlks_report();
+                    }
+                }
+            }
+            Pending::WlksReport => {
+                self.wlks_report_running = false;
+                let path = data["path"].as_str().unwrap_or("").to_string();
+                let md = data["markdown"].as_str().unwrap_or("").to_string();
+                self.wlks_report_markdown = md;
+                if !path.is_empty() {
+                    self.wlks_report_path = Some(path.clone());
+                    self.push_log(LogLevel::Success, format!("MySQL 实操报告已生成：{}", path));
+                    if self.wlks_chain {
+                        self.wlks_chain = false;
+                        self.toast(ToastKind::Success, "一键智能答题完成：已写入、回读校验并生成报告");
+                    } else {
+                        self.toast(ToastKind::Success, "MySQL 实操报告已生成");
+                    }
+                }
+                self.wlks_chain = false;
             }
             Pending::CodecOpen => {
                 self.codec_busy = false;
@@ -1393,6 +1526,10 @@ impl TtlxApp {
         self.wlks_ai_apply_confirm = false;
         self.wlks_ai_apply_result = None;
         self.wlks_ai_plan_steps = 0;
+        self.wlks_ai_steps.clear();
+        self.wlks_verify_result = None;
+        self.wlks_report_path = None;
+        self.wlks_report_markdown.clear();
         self.send("wlks_read_question", json!({}), Pending::WlksRead);
     }
 
@@ -1412,6 +1549,10 @@ impl TtlxApp {
         self.wlks_ai_apply_result = None;
         self.wlks_ai_plan_steps = 0;
         self.wlks_ai_from_bank = false;
+        self.wlks_ai_steps.clear();
+        self.wlks_verify_result = None;
+        self.wlks_report_path = None;
+        self.wlks_report_markdown.clear();
         let cached = self.load_saved_mysql_answer(&q);
         self.wlks_question = Some(q);
         if cached {
@@ -1493,8 +1634,86 @@ impl TtlxApp {
         self.wlks_ai_plan_steps = 0;
         self.wlks_ai_markdown.clear();
         self.wlks_ai_model.clear();
+        self.wlks_ai_steps.clear();
+        self.wlks_verify_result = None;
+        self.wlks_report_path = None;
+        self.wlks_report_markdown.clear();
         let qid = self.wlks_question.as_ref().map(|q| q.id.clone());
         self.send("wlks_ai_analyze", json!({"question_id": qid}), Pending::WlksAi);
+    }
+
+    fn wlks_solve_begin(&mut self) {
+        if self.wlks_ai_running || self.wlks_question.is_none() {
+            self.wlks_one_click = false;
+            return;
+        }
+        self.wlks_ai_running = true;
+        self.wlks_ai_started = Some(Instant::now());
+        self.wlks_ai_latency_ms = None;
+        self.wlks_ai_from_bank = false;
+        self.wlks_error.clear();
+        self.wlks_ai_apply_ready = false;
+        self.wlks_ai_apply_confirm = false;
+        self.wlks_ai_apply_result = None;
+        self.wlks_ai_plan_steps = 0;
+        self.wlks_ai_markdown.clear();
+        self.wlks_ai_model.clear();
+        self.wlks_ai_steps.clear();
+        self.wlks_verify_result = None;
+        self.wlks_report_path = None;
+        self.wlks_report_markdown.clear();
+        let qid = self.wlks_question.as_ref().map(|q| q.id.clone());
+        self.push_log(LogLevel::Info, format!("开始 MySQL 解题 · 模式 {}", mode_label(&self.mode)));
+        self.send("wlks_solve", json!({"question_id": qid, "mode": self.mode}), Pending::WlksSolve);
+    }
+
+    fn wlks_one_click(&mut self) {
+        if self.wlks_loading || self.wlks_ai_running || self.wlks_ai_applying {
+            return;
+        }
+        if !self.connected {
+            self.toast(ToastKind::Error, "Python Agent 尚未连接");
+            return;
+        }
+        if self.guard.active {
+            self.toast(ToastKind::Warn, "Edge 练习保护运行中，请先结束保护并恢复练习客户端");
+            return;
+        }
+        self.wlks_one_click = true;
+        self.push_log(LogLevel::Info, "一键智能答题：读取当前 MySQL 题目…");
+        self.wlks_read();
+    }
+
+    fn wlks_verify(&mut self) {
+        if self.wlks_verifying || self.wlks_question.is_none() {
+            return;
+        }
+        if self.wlks_ai_steps.is_empty() && !self.wlks_ai_apply_ready {
+            self.toast(ToastKind::Warn, "还没有可校验的解答，请先点击「仅解题」生成");
+            return;
+        }
+        self.wlks_verifying = true;
+        self.wlks_error.clear();
+        self.wlks_verify_result = None;
+        let qid = self.wlks_question.as_ref().map(|q| q.id.clone());
+        let apply_result = self.wlks_ai_apply_result.as_ref().and_then(|r| serde_json::to_value(r).ok());
+        self.send("wlks_verify", json!({"question_id": qid, "apply_result": apply_result}), Pending::WlksVerify);
+    }
+
+    fn wlks_report(&mut self) {
+        if self.wlks_report_running || self.wlks_question.is_none() {
+            return;
+        }
+        if self.wlks_ai_steps.is_empty() && self.wlks_ai_markdown.is_empty() {
+            self.toast(ToastKind::Warn, "还没有可生成报告的解答，请先点击「仅解题」生成");
+            return;
+        }
+        self.wlks_report_running = true;
+        self.wlks_error.clear();
+        let qid = self.wlks_question.as_ref().map(|q| q.id.clone());
+        let apply_result = self.wlks_ai_apply_result.as_ref().and_then(|r| serde_json::to_value(r).ok());
+        let verification = self.wlks_verify_result.as_ref().and_then(|v| serde_json::to_value(v).ok());
+        self.send("wlks_report", json!({"question_id": qid, "apply_result": apply_result, "verification": verification}), Pending::WlksReport);
     }
 
     fn start_edge_guard(&mut self) {
@@ -1691,6 +1910,7 @@ impl TtlxApp {
             Tab::Bank => ("练习题库", "来自历史练习记录的题干、答案与解析"),
             Tab::Tools => ("工具箱", "Edge 练习兼容 · TTLX 配置解码 / 还原"),
             Tab::Settings => ("设置", "AI 模型、客户端参数与默认解题策略"),
+            Tab::About => ("关于", "版本信息、运行环境与更新记录"),
         };
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -2876,6 +3096,7 @@ impl eframe::App for TtlxApp {
                     Tab::Bank => self.render_bank_light(ui),
                     Tab::Tools => self.render_tools_light(ui),
                     Tab::Settings => self.render_settings_light(ui),
+                    Tab::About => self.render_about_light(ui),
                 }
             });
         self.render_toast_light(ctx);

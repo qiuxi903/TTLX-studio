@@ -849,3 +849,110 @@ def test_apply_guide_on_temporary_mysql_database(tmp_path):
                 cur.execute(f"DROP DATABASE IF EXISTS `{dbname}`")
         finally:
             admin.close()
+
+def test_wlks_solve_modes_use_bank_without_ai_and_report_status(tmp_path, monkeypatch):
+    from ttlx_agent.agent import Agent
+    from ttlx_agent import agent as agent_module
+    from ttlx_agent.config import Config
+    from ttlx_agent import wlks as wm
+
+    monkeypatch.setenv("TTLX_HOME", str(tmp_path))
+    monkeypatch.setenv("TTLX_LEGACY_DIR", str(tmp_path / "_no_legacy"))
+    cfg = Config(tmp_path / "config.json")
+    cfg.data["ai"]["api_key"] = "test-key"
+    agent = Agent(config=cfg)
+    record = parse_question(TTLX_TITLE + TTLX_QUESTION, client="ttlx")
+    agent.questions.upsert(record)
+
+    # bank_only without a saved answer never calls AI
+    def ai_must_not_run(*a, **k):
+        raise AssertionError("bank_only must not call AI")
+
+    monkeypatch.setattr(agent_module.ai_module, "chat_completion", ai_must_not_run)
+    miss = agent.wlks_solve(record["id"], "bank_only")
+    assert miss["ok"] is True and miss["apply_ready"] is False and miss["steps"] == []
+    assert "未调用 AI" in miss["markdown"]
+
+    # Save an answer, then bank_first returns it offline with full steps
+    steps = [{"no": 1, "title": "更新", "sql": ["UPDATE t SET x=1"], "file": None, "content": None}]
+    wm.save_ai_answer(agent.questions, record["id"], markdown="## 解析", steps=steps, model="mock")
+    hit = agent.wlks_solve(record["id"], "bank_first")
+    assert hit["apply_ready"] is True and hit["from_bank"] is True
+    assert hit["steps"] == steps and hit["plan_steps"] == 1
+
+    # status reports both clients separately
+    monkeypatch.setattr(wm, "find_mysql_clients", lambda config=None: [
+        {"pid": 111, "name": "TTStuentExam.exe", "kind": "ttlx"},
+        {"pid": 222, "name": "K_CLIENT.EXE", "kind": "wlks"},
+    ])
+    st = agent.status()
+    assert st["clients"]["ttlx_running"] is True and st["clients"]["ttlx_pid"] == 111
+    assert st["clients"]["wlks_running"] is True and st["clients"]["wlks_pid"] == 222
+    monkeypatch.setattr(wm, "find_mysql_clients", lambda config=None: [
+        {"pid": 333, "name": "TTStuentExam.exe", "kind": "ttlx"},
+    ])
+    st = agent.status()
+    assert st["clients"]["ttlx_running"] is True and st["clients"]["wlks_running"] is False
+
+
+def test_wlks_guide_no_longer_offers_builtin_guide(tmp_path, monkeypatch):
+    from ttlx_agent.agent import Agent
+    from ttlx_agent.config import Config
+
+    monkeypatch.setenv("TTLX_HOME", str(tmp_path))
+    monkeypatch.setenv("TTLX_LEGACY_DIR", str(tmp_path / "_no_legacy"))
+    agent = Agent(config=Config(tmp_path / "config.json"))
+    record = parse_question(SAMPLE)
+    agent.questions.upsert(record)
+    guide = agent.wlks_guide(record["id"])
+    assert guide["available"] is False
+    assert "仅解题" in guide["message"]
+
+
+def test_wlks_verify_and_report_read_back_files_and_objects(tmp_path, monkeypatch):
+    from ttlx_agent.agent import Agent
+    from ttlx_agent import agent as agent_module
+    from ttlx_agent.config import Config
+    from ttlx_agent import wlks as wm
+
+    monkeypatch.setenv("TTLX_HOME", str(tmp_path))
+    monkeypatch.setenv("TTLX_LEGACY_DIR", str(tmp_path / "_no_legacy"))
+    folder = tmp_path / "answer"
+    folder.mkdir()
+    (folder / "tj11.txt").write_text("SELECT 11;\n", encoding="utf-8")
+    cfg = Config(tmp_path / "config.json")
+    agent = Agent(config=cfg)
+    record = parse_question(SAMPLE)
+    record["answer_folder"] = str(folder)
+    agent.questions.upsert(record)
+    steps = [
+        {"no": 1, "title": "写文件", "sql": [], "file": "tj11.txt", "content": "SELECT 11;\n"},
+        {"no": 2, "title": "建视图", "sql": ["CREATE VIEW v_demo AS SELECT 1"], "file": None, "content": None},
+    ]
+    agent._wlks_ai_plan = {"question_id": record["id"], "steps": steps}
+
+    class Cursor:
+        def __init__(self): self.last = ""
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, sql, params=None): self.last = sql
+        def fetchone(self):
+            if "SELECT DATABASE()" in self.last:
+                return ("db_bus",)
+            if "information_schema.TABLES" in self.last:
+                return ("VIEW",)
+            return None
+    class Conn:
+        def cursor(self): return Cursor()
+        def close(self): pass
+    monkeypatch.setattr(agent_module.wlks_module, "_connect", lambda config, rec: (Conn(), 3306))
+    v = agent.wlks_verify(record["id"], apply_result={"results": [{"no": 2, "ok": True, "rowcount": 0}]})
+    assert v["ok"] is True and any("v_demo" in c["name"] for c in v["checks"])
+    assert any("tj11.txt" in c["name"] and c["ok"] for c in v["checks"])
+
+    rep = agent.wlks_report(record["id"], verification=v)
+    assert rep["ok"] is True and Path(rep["path"]).is_file()
+    text = Path(rep["path"]).read_text(encoding="utf-8")
+    assert "MySQL 实操练习报告" in text and "tj11.txt" in text and "回读校验明细" in text
+    # Report saved under runs/, never inside data/
+    assert "runs" in Path(rep["path"]).parts

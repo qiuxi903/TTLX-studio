@@ -237,6 +237,7 @@ impl TtlxApp {
                     (Tab::Bank, "题库", "Bank", VIOLET),
                     (Tab::Tools, "工具箱", "Tools", CYAN),
                     (Tab::Settings, "设置", "Settings", AMBER),
+                    (Tab::About, "关于", "About", PINK),
                 ];
                 for (tab, title, sub, color) in items {
                     let selected = self.tab == tab;
@@ -291,10 +292,11 @@ impl TtlxApp {
         let (title, subtitle) = match self.tab {
             Tab::Overview => ("工作台总览", "客户端、题库与 AI 引擎的运行概况"),
             Tab::Smart => ("智能答题", "扫描题目 → 题库 / AI 解题 → 写入客户端 → 落盘校验"),
-            Tab::Mysql => ("MySQL 实操", "读取 WLKS / TTLX 练习题目 · 分步参考解答 · 本地 MySQL 练习台"),
+            Tab::Mysql => ("MySQL 实操", "读取天天乐学 / WLKS 练习题目 · 题库与 AI 解答 · 写入数据库与答题文件"),
             Tab::Bank => ("练习题库", "来自历史练习记录的题干、答案与解析"),
             Tab::Tools => ("工具箱", "Edge 练习兼容 · TTLX 配置解码 / 还原"),
             Tab::Settings => ("设置", "AI 模型、客户端参数与默认解题策略"),
+            Tab::About => ("关于", "版本信息、运行环境与更新记录"),
         };
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -305,10 +307,12 @@ impl TtlxApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let connected = self.connected;
                 let ai_ready = self.status.as_ref().map(|s| s.ai.ready).unwrap_or(false);
-                let client_running = self.status.as_ref().map(|s| s.client.running).unwrap_or(false);
+                let ttlx_running = self.client_flags.ttlx_running;
+                let wlks_running = self.client_flags.wlks_running;
                 chip(ui, if connected { "● Agent 在线" } else { "● Agent 离线" }, if connected { GREEN } else { RED });
                 chip(ui, if ai_ready { "● AI 已配置" } else { "● AI 未配置" }, if ai_ready { CYAN } else { AMBER });
-                chip(ui, if client_running { "● 客户端运行中" } else { "● 客户端未运行" }, if client_running { GREEN } else { MUTED });
+                chip(ui, if ttlx_running { "● 天天乐学 运行中" } else { "● 天天乐学 未运行" }, if ttlx_running { GREEN } else { MUTED });
+                chip(ui, if wlks_running { "● WLKS 运行中" } else { "● WLKS 未运行" }, if wlks_running { GREEN } else { MUTED });
                 if self.guard.active {
                     chip(ui, "● Edge 保护中", AMBER);
                 }

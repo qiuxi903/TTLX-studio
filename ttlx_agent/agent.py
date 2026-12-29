@@ -305,6 +305,23 @@ class Agent:
                     mapping.setdefault(stem_key(e["stem"]), str(e["file"]))
         return mapping
 
+    def _client_status(self) -> dict[str, Any]:
+        """Per-client process state for the header chips (TTLX and WLKS separately)."""
+        try:
+            clients = wlks_module.find_mysql_clients(self.config)
+        except Exception:
+            clients = []
+        ttlx = next((c for c in clients if c.get("kind") == "ttlx"), None)
+        wlks = next((c for c in clients if c.get("kind") == "wlks"), None)
+        return {
+            "ttlx_running": bool(ttlx),
+            "ttlx_pid": int(ttlx.get("pid") or 0) if ttlx else 0,
+            "ttlx_name": str(ttlx.get("name") or "") if ttlx else "",
+            "wlks_running": bool(wlks),
+            "wlks_pid": int(wlks.get("pid") or 0) if wlks else 0,
+            "wlks_name": str(wlks.get("name") or "") if wlks else "",
+        }
+
     # ------------------------------------------------------------------ status / config
     def status(self) -> dict[str, Any]:
         client_status = self.backend.status()
@@ -335,6 +352,7 @@ class Agent:
             "legacy_exists": (legacy_dir() / "answers").is_dir(),
             "current_run_id": self.current_run_id,
             "edge_guard": self.edge_guard.status(),
+            "clients": self._client_status(),
             "questions": self.questions.stats(),
             "config": self.config.public(),
         }
@@ -466,17 +484,18 @@ class Agent:
         record = self._practical_record(question_id)
         if not record:
             raise AgentError("还没有收集到 MySQL 实操题，请先点击「读取当前题目」")
-        guide = build_guide(record)
-        if not guide:
-            cached = record.get("mysql_answer") if isinstance(record.get("mysql_answer"), dict) else {}
-            if cached.get("plan_ready") and cached.get("steps"):
-                return {
-                    "available": False,
-                    "question_id": record.get("id"),
-                    "message": "这道 MySQL 题已保存可执行解答，可直接点上方「应用题库答案」，不需要联网或重新调用 AI。",
-                }
-            return {"available": False, "question_id": record.get("id"), "message": "当前题目暂无内置参考解答（这不是错误）。可点击上方「AI 解析（需联网）」，或使用下方 SQL 练习台。"}
-        return {"available": True, "question_id": record.get("id"), **guide}
+        cached = record.get("mysql_answer") if isinstance(record.get("mysql_answer"), dict) else {}
+        if cached.get("plan_ready") and cached.get("steps"):
+            return {
+                "available": False,
+                "question_id": record.get("id"),
+                "message": "这道 MySQL 题已保存可执行解答，可直接应用题库答案，无需联网或重新调用 AI。",
+            }
+        return {
+            "available": False,
+            "question_id": record.get("id"),
+            "message": "当前题目还没有保存解答。联网时点击「仅解题」或「一键智能答题」生成；生成成功后会自动保存到题库，下次相同题目可离线套用。",
+        }
 
     def wlks_apply_all(self, question_id: str | None = None, confirm: bool = False) -> dict[str, Any]:
         try:
@@ -617,6 +636,7 @@ class Agent:
             "answer_saved": answer_saved,
             "saved_at": saved_at,
             "save_error": save_error,
+            "steps": steps,
             "plan_summary": [
                 {"no": s["no"], "title": s["title"], "sql_count": len(s.get("sql") or []), "file": s.get("file")}
                 for s in steps
@@ -648,6 +668,118 @@ class Agent:
             result["from_bank"] = from_bank
         self.emit("wlks_ai_apply_result", result)
         return result
+
+    def _current_mysql_plan(self, record: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
+        """Return the executable steps for the current practical question."""
+        plan = self._wlks_ai_plan
+        if plan and plan.get("question_id") == record.get("id") and plan.get("steps"):
+            return plan["steps"], "session"
+        cached = record.get("mysql_answer") if isinstance(record.get("mysql_answer"), dict) else {}
+        cached_steps = cached.get("steps") if cached.get("plan_ready") else None
+        if isinstance(cached_steps, list) and cached_steps:
+            self._wlks_ai_plan = {"question_id": record.get("id"), "steps": cached_steps}
+            return cached_steps, "bank"
+        return [], ""
+
+    def wlks_solve(self, question_id: str | None = None, mode: str | None = None) -> dict[str, Any]:
+        """Solve the current MySQL question honouring the selected mode.
+
+        bank_only / bank_first reuse the answer saved in the local question
+        bank without any network call; ai_only or a bank miss calls AI and
+        saves the resulting executable plan back to the bank.
+        """
+        mode = str(mode or self.config.agent.get("mode") or "bank_first")
+        record = self._practical_record(question_id)
+        if not record:
+            raise AgentError("还没有收集到 MySQL 实操题，请先点击「读取当前题目」")
+        cached = record.get("mysql_answer") if isinstance(record.get("mysql_answer"), dict) else {}
+        cached_steps = cached.get("steps") if cached.get("plan_ready") and not cached.get("truncated") else None
+        has_cached = isinstance(cached_steps, list) and bool(cached_steps)
+        if mode in {"bank_only", "bank_first"} and has_cached:
+            self._wlks_ai_plan = {"question_id": record.get("id"), "steps": cached_steps}
+            steps = cached_steps
+            return {
+                "ok": True,
+                "markdown": str(cached.get("markdown") or ""),
+                "model": str(cached.get("model") or ""),
+                "latency_ms": cached.get("latency_ms"),
+                "truncated": False,
+                "max_tokens": cached.get("max_tokens"),
+                "apply_ready": True,
+                "plan_steps": len(steps),
+                "plan_error": "",
+                "answer_saved": True,
+                "saved_at": cached.get("generated_at") or "",
+                "save_error": "",
+                "from_bank": True,
+                "mode": mode,
+                "steps": steps,
+                "plan_summary": [
+                    {"no": s.get("no"), "title": s.get("title"), "sql_count": len(s.get("sql") or []), "file": s.get("file")}
+                    for s in steps if isinstance(s, dict)
+                ],
+            }
+        if mode == "bank_only":
+            return {
+                "ok": True,
+                "markdown": "> 本地题库中还没有保存这道 MySQL 题的解答。当前为「仅本地题库」模式，未调用 AI；切换到「题库优先 + AI 补漏」或「仅 AI 解题」后点击「仅解题」即可联网生成，生成后会自动保存供下次离线套用。",
+                "model": "",
+                "latency_ms": None,
+                "truncated": False,
+                "max_tokens": None,
+                "apply_ready": False,
+                "plan_steps": 0,
+                "plan_error": "本地题库未命中",
+                "answer_saved": False,
+                "saved_at": "",
+                "save_error": "",
+                "from_bank": False,
+                "mode": mode,
+                "steps": [],
+                "plan_summary": [],
+            }
+        result = self.wlks_ai_analyze(question_id)
+        result["from_bank"] = False
+        result["mode"] = mode
+        return result
+
+    def wlks_verify(self, question_id: str | None = None, apply_result: dict[str, Any] | None = None) -> dict[str, Any]:
+        record = self._practical_record(question_id)
+        if not record:
+            raise AgentError("还没有收集到 MySQL 实操题，请先点击「读取当前题目」")
+        steps, _source = self._current_mysql_plan(record)
+        if not steps:
+            raise AgentError("还没有可校验的方案，请先点击「仅解题」生成解答（或读取已保存答案）")
+        try:
+            return wlks_module.verify_ai_plan(record, self.config, steps, apply_result=apply_result)
+        except wlks_module.WlksError as exc:
+            raise AgentError(str(exc)) from exc
+
+    def wlks_report(self, question_id: str | None = None, apply_result: dict[str, Any] | None = None, verification: dict[str, Any] | None = None) -> dict[str, Any]:
+        record = self._practical_record(question_id)
+        if not record:
+            raise AgentError("还没有收集到 MySQL 实操题，请先点击「读取当前题目」")
+        steps, source = self._current_mysql_plan(record)
+        cached = record.get("mysql_answer") if isinstance(record.get("mysql_answer"), dict) else {}
+        markdown = str(cached.get("markdown") or "") if cached.get("plan_ready") else ""
+        model = str(cached.get("model") or "")
+        if not steps and not markdown:
+            raise AgentError("还没有可生成报告的内容，请先完成「仅解题」")
+        if verification is None and steps:
+            try:
+                verification = wlks_module.verify_ai_plan(record, self.config, steps, apply_result=apply_result)
+            except Exception:
+                verification = None
+        text = wlks_module.build_mysql_report(
+            record, markdown, steps, model=model,
+            mode="题库保存解答" if source == "bank" else "AI 解析",
+            apply_result=apply_result, verification=verification,
+        )
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        safe_id = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(record.get("id") or "mysql"))[:40]
+        path = runs_dir() / f"mysql-report-{safe_id}-{stamp}.md"
+        path.write_text(text, encoding="utf-8")
+        return {"ok": True, "path": str(path), "markdown": text, "question_id": record.get("id")}
 
     def list_runs(self, limit: int = 20) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []

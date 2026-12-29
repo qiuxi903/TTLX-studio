@@ -6,8 +6,8 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ## 当前版本
 
-- **v1.3.1** · 修复 MySQL 计数查询被 TTLX 关键词判分误判（`COUNT(*)`）；已保存的 db_bus 缓存答案已纠正；保留离线套用题库答案、题干整理、AI Markdown 排版与内置 Python 3.12.10
-- 发行说明：[docs/release-notes-v1.3.1.md](docs/release-notes-v1.3.1.md)
+- **v1.4.0** · MySQL 实操页重做为左题右答双栏，新增一键智能答题工作流（读取 → 解题 → 写入 → 回读校验 → 生成报告）；顶栏分开显示天天乐学与 WLKS 的运行状态；新增「关于」页面；移除内置「参考解答」与「自己练一练」
+- 发行说明：[docs/release-notes-v1.4.0.md](docs/release-notes-v1.4.0.md)
 - 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
 
 ### 从空白数据开始
@@ -22,7 +22,7 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 | 模块 | 说明 |
 | --- | --- |
-| 原生桌面端 | Rust `egui / eframe` 亮色 UI，六个页面：总览、智能答题、MySQL 实操、题库、工具箱、设置 |
+| 原生桌面端 | Rust `egui / eframe` 亮色 UI，七个页面：总览、智能答题、MySQL 实操、题库、工具箱、设置、关于；顶栏分别显示天天乐学与 WLKS 的运行状态 |
 | 统一题库 | 按题目（而非试卷）组织；单选题按题干 + 正确选项合并来源，保留同一题干的不同选项变体；同时支持 MySQL 实操题 |
 | AI 解题 | OpenAI 兼容接口（DeepSeek、OpenAI、Ollama、vLLM 等）；结构化答案、解析、速记；缓存、重试与致命错误熔断 |
 | 自动入库 | 每道 AI 成功解出的新选择题立即写入 `data/questions.json`；删除缓存、重启、重建题库后仍可离线复用；选项乱序时按正确选项文本重新映射字母 |
@@ -31,7 +31,7 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 | 安全阀 | 有未解题时一键流程停在作答前；归位失败中止；Edge 保护期间拒绝操作被暂停的客户端 |
 | Edge 练习保护 | 暂停 `TTStuentExam` 练习进程，防止它关闭 Edge；关闭 Edge 或手动结束后恢复进程 |
 | TTLX 配置编解码 | 纯 Python 处理 Base64 → gzip → .NET `BinaryFormatter(List<string>)`；自动备份、回读校验，未修改时字节级一致 |
-| MySQL 实操 · WLKS / TTLX | 只读读取 WLKS（`K_CLIENT.EXE`）或 TTLX 学生端（`TTStuentExam`）的 MySQL 做题页；解析试题文件夹 / 数据库 / 端口 / 任务；兼容 db_bus 九步参考解答；**AI 成功解析的 MySQL 答案（Markdown + 可执行步骤）自动保存到题库 `mysql_answer`，下次相同题目直接「应用题库答案」，无需联网/重新调用 AI**；一键写入同时执行 SQL 与答案文件，补全的触发器/存储过程文件自动进库并按 `information_schema` 回读校验；SQL 练习台 |
+| MySQL 实操 · WLKS / TTLX | 只读读取 WLKS（`K_CLIENT.EXE`）或 TTLX 学生端（`TTStuentExam`）的 MySQL 做题页；解析试题文件夹 / 数据库 / 端口 / 任务。页面为**左题右答双栏**：左侧按题号分区展示题目说明与任务，右侧展示解答来源、可执行步骤、SQL / 答案文件与写入结果。顶部工作流支持**一键智能答题**（读取 → 按模式解题 → 可选自动写入 → 回读校验 → 生成报告），以及仅扫描 / 仅解题 / 写入答案 / 回读校验 / 生成报告独立操作。**AI 成功解析的 MySQL 答案（Markdown + 可执行步骤）自动保存到题库 `mysql_answer`，下次相同题目可直接「应用题库答案」离线套用，无需联网或重新调用 AI**；写入同时执行 SQL 与答案文件，补全的触发器 / 存储过程文件自动进库，并按 `information_schema` 回读校验，校验结果可写成 Markdown 报告 |
 
 ## 下载与运行
 
@@ -48,7 +48,7 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 | Python 依赖 | **无需安装**。`comtypes 1.5.1` 与 `PyMySQL 1.2.4` 已随项目内置在 `ttlx_agent\_vendor\`，并保留各自许可证 |
 | 练习客户端 | 可选。自动读取 / 作答需要已安装并登录对应练习客户端，进入一份可重答的单选题练习卷 |
 | 落盘回读 | 可选。需要系统 32 位 Windows PowerShell 与客户端自带的 `TTLX.Model.dll` |
-| MySQL 实操 | 可选。SQL 练习台 / 一键应用需要本地练习 MySQL 服务；读取题目需要 WLKS 或已进入 MySQL 做题页的 TTLX 学生端 |
+| MySQL 实操 | 可选。写入答案与回读校验需要本地练习 MySQL 服务；读取题目需要 WLKS 或已进入 MySQL 做题页的 TTLX 学生端 |
 
 启动后 Rust 前端会自动拉起 Python Agent（JSON Lines 双向通信）。命令行自检：
 
@@ -142,10 +142,10 @@ python -S -m ttlx_agent codec-open "C:\path\to\NET\3\Edge"
 python -S -m ttlx_agent codec-encode "C:\path\to\NET\3\Edge.edit.txt"
 python -S -m ttlx_agent wlks-status
 python -S -m ttlx_agent wlks-read
-python -S -m ttlx_agent wlks-guide
-python -S -m ttlx_agent wlks-sql "SELECT * FROM t_bus LIMIT 5"
-python -S -m ttlx_agent wlks-apply --confirm   # 会写数据库与答题文件，需显式确认
+python -S -m ttlx_agent wlks-apply --confirm   # 应用已保存的 MySQL 方案：会写数据库与答题文件，需显式确认
 ```
+
+MySQL 的解题模式、回读校验与报告生成在桌面端「MySQL 实操」页使用，对应桥命令 `wlks_solve`、`wlks_verify`、`wlks_report`；旧的内置指南 / SQL 练习命令仍保留在 CLI 中但不再提供内置九步答案，界面已移除这两个区块。
 
 ## 架构
 
@@ -153,7 +153,7 @@ python -S -m ttlx_agent wlks-apply --confirm   # 会写数据库与答题文件�
 ┌──────────────────────────────┐         JSON Lines          ┌──────────────────────────────────────┐
 │  Rust 前端 (bin/ttlx-studio) │  stdin:  {"id","cmd","params"} │  Python Agent (ttlx_agent)           │
 │  egui / eframe 0.29          │ ◄──────────────────────────► │                                      │
-│  · 六个页面 / 实时事件       │  stdout: {"type":"event"...}  │  agent.py      工作流状态机           │
+│  · 七个页面 / 实时事件       │  stdout: {"type":"event"...}  │  agent.py      工作流状态机           │
 │  · 侧车进程管理 / 自动重连   │          {"type":"response"} │  bridge.py     JSONL 协议             │
 └──────────────────────────────┘                              │  bank.py       试卷式题库 / 模糊匹配   │
                                                               │  questions.py  按题目题库 / AI 自动入库│
@@ -172,6 +172,7 @@ ttlx-studio/
 ├─ bin/ttlx-studio.exe          发行包中的已编译 Rust 前端
 ├─ data/                       运行时数据（空白；除 README 外被忽略）
 ├─ runs/                       运行产物（自动创建并被忽略）
+├─ docs/release-notes-v1.4.0.md
 ├─ docs/release-notes-v1.3.1.md
 ├─ docs/release-notes-v1.3.0.md
 ├─ docs/release-notes-v1.2.2.md
@@ -223,7 +224,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-在 Windows / Python 3.12 的开发机上：**69 passed**；另有 1 项既有进程挂起测试在当前环境失败（`NtSuspendProcess` 返回成功但子进程未冻结，与本版修改无关）。本轮真实 MySQL 临时库集成测试已运行并通过。
+在 Windows / Python 3.14 的开发机上：**89 passed, 3 skipped**。跳过项为 2 个需要 32 位 PowerShell / `TTLX.Model.dll` 的落盘回读测试，以及 1 个需要 6033 练习 MySQL 服务的集成测试；其余测试全部使用合成夹具或临时目录。
 
 ## 已知边界
 
