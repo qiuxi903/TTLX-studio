@@ -421,7 +421,15 @@ class Agent:
             # merged the same question under its original id.  Guide / AI
             # actions for that id should use the most recently stored
             # practical question rather than claiming nothing was collected.
-        return next((it for it in self.questions.items if it.get("kind") == "mysql_practical"), None)
+        practical = [it for it in self.questions.items if it.get("kind") == "mysql_practical"]
+        if not practical:
+            return None
+        # For status / SQL actions without an id, use the practical question
+        # collected most recently.  List position alone was stale: updating a
+        # merged db_ticket record kept its old index below an older WLKS
+        # chinese_music_library entry, so status probed a DB that belonged to
+        # a different exam and reported "database does not exist".
+        return max(practical, key=lambda it: str(it.get("collected_at") or ""))
 
     def wlks_status(self) -> dict[str, Any]:
         clients = wlks_module.find_mysql_clients(self.config)
@@ -514,7 +522,12 @@ class Agent:
             "6. sql 语句不要放连接命令、USE、SHOW、DESC、SELECT 验证查询或解释。SQL 必须可单独执行，"
             "TRIGGER/存储过程写成一个完整 CREATE 语句，不要使用 DELIMITER。同一题既改数据库又写文件时 fields 都要给；"
             "不需要的字段为 null 或 []。\n"
-            "7. 只输出合法 JSON，字符串内换行用 \\n 转义，不要输出多余文字。\n\n"
+            "7. 建表/改表必须逐列写全题面的名称、类型、长度、可空性、默认值、主键/自增/外键等。注意 TTLX 此考试平台的判分习惯："
+            "题面只写“TIMESTAMP，不能为空”的插入/记录时间列，标准答案还可能检查 `DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`；"
+            "为了拿到平台满分，这类没有被题面另行规定默认/更新行为的 TIMESTAMP 列请显式同时写出这两个属性，"
+            "并在 markdown 里注明“这是按平台标准答案的 ON UPDATE 判分习惯，实际插入时间的语义只需 DEFAULT CURRENT_TIMESTAMP”。"
+            "若题面明确给了别的默认值或更新时间行为，则以题面为准。\n"
+            "8. 只输出合法 JSON，字符串内换行用 \\n 转义，不要输出多余文字。\n\n"
             f"【题目】\n{record.get('stem') or ''}\n\n【当前数据库结构】\n{schema}"
             f"{template_block}\n"
         )

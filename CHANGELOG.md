@@ -2,6 +2,22 @@
 
 本项目遵循语义化版本。
 
+## [1.2.2] - 2026-12-29
+
+### 修复
+
+- **状态 / 默认 SQL 动作拿旧题数据库报错**：题库中仍有更早的 WLKS `chinese_music_library` 记录排在前面，而当前 TTLX `db_ticket` 的合并记录还在原索引；`wlks_status` 取第一个 MySQL 题作为状态目标，于是连接 TTLX 已启动的 3306 后误报「数据库 chinese_music_library 不存在」。`Agent._practical_record()` 在未给 id 时改为按 `collected_at` 选择最新实操题；`QuestionStore.upsert()` 合并重新收集的实操题时把它移动到列表首位。显式传入 id 的 guide / AI / SQL 仍按该题执行。
+- **TTLX 判分标准答案的 TIMESTAMP 习惯**：根据真实「答案详情」核对，审计表学生答案与标准答案唯一差异是 `insert_time` 的 `Extra`：学生为空，标准为 `on update CURRENT_TIMESTAMP`（题面只写了 TIMESTAMP、不能为空）。AI 提示词新增提醒：此类题面的插入/记录 TIMESTAMP 列，为符合该考试平台判分习惯，显式写 `DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`，并在解析中注明这是平台判分习惯，实际插入时间语义只需 DEFAULT CURRENT_TIMESTAMP；题面明确写了别的行为时以题面为准。
+
+### 验证
+
+- 新增回归：重复收集后实操题移到列表首位；未给 id 的 `_practical_record()` 即使旧 WLKS 题排在前面也选择 `collected_at` 最新的 TTLX db_ticket；AI 提示词包含 TIMESTAMP 判分兼容说明。
+- 现场实查（只读）：TTLX 运行的 MySQL 5.7.43 监听 3306，`SHOW DATABASES` 只有 information_schema / db_ticket / mysql / performance_schema；没有 chinese_music_library，确认是选错题而不是库被重置。
+- 在 TTLX「答案详情」读取：9 个得分点有 8 个满分，仅 `order_insert_audit` 得 1.766667/3；学生与标准除 `insert_time` Extra 外一致，标准要求 `on update CURRENT_TIMESTAMP`。其余任务满分，总分 38.766667/40。
+- Python / Rust 构建与便携包验证见 `对话记录.md`；版本升到 `1.2.2`。
+
+[1.2.2]: https://github.com/qiuxi903/TTLX-studio/releases/tag/v1.2.2
+
 ## [1.2.1] - 2026-12-29
 
 ### 修复

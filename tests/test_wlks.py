@@ -235,6 +235,9 @@ def test_repeated_collect_returns_the_stored_merged_id(tmp_path, monkeypatch):
     assert len([q for q in store.items if q.get("kind") == "mysql_practical"]) == 1
     assert second["answer_folder"].endswith("QQ9999-9999\\MYSQLDB\\1")
     assert second.get("intro")
+    # Re-collected practical question is the newest one and must be at the
+    # front so status / default SQL actions target the current database.
+    assert store.items[0]["id"] == second["id"]
 
 
 def test_agent_practical_lookup_recovers_stale_id_after_merge(tmp_path, monkeypatch):
@@ -250,6 +253,25 @@ def test_agent_practical_lookup_recovers_stale_id_after_merge(tmp_path, monkeypa
     # the merge race; guide / AI must use the most recent practical record.
     assert agent._practical_record("wlks-mysql-not-the-stored-id")["id"] == record["id"]
     assert agent._practical_record(record["id"])["id"] == record["id"]
+
+
+def test_agent_practical_lookup_prefers_latest_collected_over_list_position(tmp_path, monkeypatch):
+    from ttlx_agent.agent import Agent
+    from ttlx_agent.config import Config
+
+    monkeypatch.setenv("TTLX_HOME", str(tmp_path))
+    monkeypatch.setenv("TTLX_LEGACY_DIR", str(tmp_path / "_no_legacy"))
+    agent = Agent(config=Config(tmp_path / "config.json"))
+    old = parse_question(SAMPLE, client="wlks")
+    old["collected_at"] = "2026-12-29T18:39:03"
+    new = parse_question(TTLX_TITLE + TTLX_QUESTION, client="ttlx")
+    new["collected_at"] = "2026-12-29T19:40:36"
+    # Deliberately mimic the bad legacy order: older WLKS record first even
+    # though the newer TTLX db_ticket question is the active practice DB.
+    agent.questions.data["items"] = [old, new]
+    picked = agent._practical_record()
+    assert picked["id"] == new["id"] and picked["database"] == "db_class"
+    assert picked["id"] != old["id"]
 
 
 def test_parse_wlks_question_text():
@@ -648,6 +670,7 @@ def test_wlks_ai_prompt_includes_templates_and_rejects_missing_tasks(tmp_path, m
     prompt = captured["messages"][1]["content"]
     assert "### 触发器.txt" in prompt and "【    】" in prompt
     assert "必须实际在当前练习数据库执行" in prompt and "只填本地 txt 不算完成" in prompt
+    assert "ON UPDATE CURRENT_TIMESTAMP" in prompt and "平台标准答案" in prompt
     assert result["apply_ready"] is False
     assert "缺少第" in result["plan_error"] and "2" in result["plan_error"] and "9" in result["plan_error"]
 
@@ -657,9 +680,15 @@ def _mysql_config(database: str) -> dict:
 
 
 def _server_available() -> bool:
+    # This integration test deliberately uses the dedicated practice server
+    # on 6033.  mysql_status(..., fallback_port=3306) can be True because the
+    # live TTLX exercise server is running there; that server belongs to the
+    # user's current exam and must not be used for temporary self-test DBs.
     try:
-        st = mysql_status({"host": "127.0.0.1", "user": "root", "password": "", "port": 6033, "fallback_port": 3306, "database": "information_schema"})
-        return bool(st.get("connected"))
+        import pymysql
+        conn = pymysql.connect(host="127.0.0.1", port=6033, user="root", password="", connect_timeout=1)
+        conn.close()
+        return True
     except Exception:
         return False
 

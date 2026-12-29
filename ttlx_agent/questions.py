@@ -291,15 +291,18 @@ class QuestionStore:
         if item.get("kind") == "mysql_practical":
             sig = _practical_signature(item)
             existing_items = self.items
-            for idx, existing in enumerate(existing_items):
+            for existing in existing_items:
                 if existing.get("kind") == "mysql_practical" and _practical_signature(existing) == sig:
                     merged = dict(item)
                     merged["id"] = existing.get("id")
                     merged["sources"] = list(dict.fromkeys((existing.get("sources") or []) + (item.get("sources") or [])))
                     if existing.get("collected_at") and not merged.get("first_collected_at"):
                         merged["first_collected_at"] = existing.get("first_collected_at") or existing.get("collected_at")
-                    rest = [x for x in existing_items if x.get("id") != merged["id"]]
-                    rest.insert(idx, merged)
+                    # A re-collected question is the most recent one: move it
+                    # to the front instead of leaving it buried at its old
+                    # index (which made status inspect an older, unrelated
+                    # practical question's database).
+                    rest = [merged] + [x for x in existing_items if x.get("id") != merged["id"]]
                     self.data["items"] = rest
                     self.save()
                     return merged
