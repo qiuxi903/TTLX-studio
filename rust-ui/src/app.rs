@@ -10,7 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const APP_TITLE: &str = "TTLX Studio · 智能练习助手";
-const APP_VERSION: &str = "1.0.3";
+const APP_VERSION: &str = "1.1.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -480,10 +480,14 @@ impl TtlxApp {
     }
 
     fn handle_error(&mut self, pending: Option<Pending>, msg: String) {
-        // WLKS is an optional tool: not having K_CLIENT open is an expected
-        // state, not an error worth a toast.  The MySQL page already shows the
-        // message inline after an explicit "读取当前题目" click.
-        let quiet_wlks_missing = matches!(pending, Some(Pending::WlksRead)) && msg.contains("K_CLIENT");
+        // Reading MySQL questions is optional: neither WLKS nor TTLX being on
+        // its exercise page is an expected state, not an error worth a toast.
+        // The MySQL page already shows the message inline after an explicit
+        // "读取当前题目" click.
+        let client_unavailable = msg.contains("K_CLIENT")
+            || msg.contains("TTStuentExam")
+            || msg.contains("TTLX");
+        let quiet_wlks_missing = matches!(pending, Some(Pending::WlksRead)) && client_unavailable;
         // These pending kinds write their own, more specific error line below;
         // avoid showing the same failure twice ("操作失败" + "WLKS 读取失败" /
         // "AI 解析失败").
@@ -504,7 +508,7 @@ impl TtlxApp {
                 self.toast(ToastKind::Error, msg);
             }
             Some(Pending::WlksStatus) => {
-                self.push_log(LogLevel::Warn, format!("WLKS 状态：{}", msg));
+                self.push_log(LogLevel::Warn, format!("MySQL 状态：{}", msg));
             }
             Some(Pending::WlksRead) => {
                 self.wlks_loading = false;
@@ -515,12 +519,12 @@ impl TtlxApp {
                 self.wlks_apply_confirm = false;
                 self.wlks_apply_result = None;
                 self.wlks_history = false;
-                if msg.contains("K_CLIENT") {
+                if client_unavailable {
                     // Expected when the optional MySQL client is not open;
                     // keep the message inline on the MySQL page only.
-                    self.push_log(LogLevel::Warn, format!("WLKS 读取提示：{}", msg));
+                    self.push_log(LogLevel::Warn, format!("MySQL 读取提示：{}", msg));
                 } else {
-                    self.push_log(LogLevel::Error, format!("WLKS 读取失败：{}", msg));
+                    self.push_log(LogLevel::Error, format!("MySQL 读取失败：{}", msg));
                     self.toast(ToastKind::Error, msg);
                 }
             }
@@ -693,10 +697,11 @@ impl TtlxApp {
                         let qid = q.id.clone();
                         let title = q.title.clone();
                         let tasks = q.tasks.len();
+                        let source = q.sources.last().cloned().unwrap_or_else(|| "MySQL 客户端".to_string());
                         self.wlks_question = Some(q);
                         self.mysql_scroll_reset = 16;
                         self.wlks_history = false;
-                        self.push_log(LogLevel::Success, format!("已从 WLKS 收集 MySQL 实操题：{}（{} 项任务）", title, tasks));
+                        self.push_log(LogLevel::Success, format!("已从 {} 收集 MySQL 实操题：{}（{} 项任务）", source, title, tasks));
                         self.toast(ToastKind::Success, format!("已读取并收集当前题目（{} 项任务）", tasks));
                         self.send("wlks_guide", json!({"question_id": qid}), Pending::WlksGuide);
                         self.send("get_questions", json!({}), Pending::Questions);
@@ -1637,7 +1642,7 @@ impl TtlxApp {
         let (title, subtitle) = match self.tab {
             Tab::Overview => ("工作台总览", "客户端、题库与 AI 引擎的运行概况"),
             Tab::Smart => ("智能答题", "扫描题目 → 题库 / AI 解题 → 写入客户端 → 落盘校验"),
-            Tab::Mysql => ("MySQL 实操", "读取 WLKS 练习题目 · 分步参考解答 · 本地 MySQL 练习台"),
+            Tab::Mysql => ("MySQL 实操", "读取 WLKS / TTLX 练习题目 · 分步参考解答 · 本地 MySQL 练习台"),
             Tab::Bank => ("练习题库", "来自历史练习记录的题干、答案与解析"),
             Tab::Tools => ("工具箱", "Edge 练习兼容 · TTLX 配置解码 / 还原"),
             Tab::Settings => ("设置", "AI 模型、客户端参数与默认解题策略"),

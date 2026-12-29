@@ -291,7 +291,7 @@ impl TtlxApp {
         let (title, subtitle) = match self.tab {
             Tab::Overview => ("工作台总览", "客户端、题库与 AI 引擎的运行概况"),
             Tab::Smart => ("智能答题", "扫描题目 → 题库 / AI 解题 → 写入客户端 → 落盘校验"),
-            Tab::Mysql => ("MySQL 实操", "读取 WLKS 练习题目 · 分步参考解答 · 本地 MySQL 练习台"),
+            Tab::Mysql => ("MySQL 实操", "读取 WLKS / TTLX 练习题目 · 分步参考解答 · 本地 MySQL 练习台"),
             Tab::Bank => ("练习题库", "来自历史练习记录的题干、答案与解析"),
             Tab::Tools => ("工具箱", "Edge 练习兼容 · TTLX 配置解码 / 还原"),
             Tab::Settings => ("设置", "AI 模型、客户端参数与默认解题策略"),

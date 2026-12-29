@@ -6,8 +6,8 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ## 当前版本
 
-- **v1.0.3** · MySQL AI 解析后可一键写入数据库与答题文件
-- 发行说明：[docs/release-notes-v1.0.3.md](docs/release-notes-v1.0.3.md)
+- **v1.1.0** · MySQL 实操新增 TTLX 学生端做题页适配，继续兼容 WLKS
+- 发行说明：[docs/release-notes-v1.1.0.md](docs/release-notes-v1.1.0.md)
 - 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
 
 ### 从空白数据开始
@@ -31,7 +31,7 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 | 安全阀 | 有未解题时一键流程停在作答前；归位失败中止；Edge 保护期间拒绝操作被暂停的客户端 |
 | Edge 练习保护 | 暂停 `TTStuentExam` 练习进程，防止它关闭 Edge；关闭 Edge 或手动结束后恢复进程 |
 | TTLX 配置编解码 | 纯 Python 处理 Base64 → gzip → .NET `BinaryFormatter(List<string>)`；自动备份、回读校验，未修改时字节级一致 |
-| MySQL 实操 · WLKS | 只读读取 `K_CLIENT.EXE` 题干；解析数据库 / 端口 / 任务；内置 db_bus 九步参考解答；可二次确认后应用并校验；SQL 练习台 |
+| MySQL 实操 · WLKS / TTLX | 只读读取 WLKS（`K_CLIENT.EXE`）或 TTLX 学生端（`TTStuentExam`）的 MySQL 做题页；解析试题文件夹 / 数据库 / 端口 / 任务；兼容 db_bus 九步参考解答；可确认后一键写入 AI 方案；SQL 练习台 |
 
 ## 下载与运行
 
@@ -46,7 +46,7 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 | Python 依赖 | **无需安装**。`comtypes 1.5.1` 与 `PyMySQL 1.2.4` 已随项目内置在 `ttlx_agent\_vendor\`，并保留各自许可证 |
 | 练习客户端 | 可选。自动读取 / 作答需要已安装并登录对应练习客户端，进入一份可重答的单选题练习卷 |
 | 落盘回读 | 可选。需要系统 32 位 Windows PowerShell 与客户端自带的 `TTLX.Model.dll` |
-| MySQL 实操 | 可选。SQL 练习台 / 一键应用需要本地练习 MySQL 服务；读取题目需要 WLKS 客户端 |
+| MySQL 实操 | 可选。SQL 练习台 / 一键应用需要本地练习 MySQL 服务；读取题目需要 WLKS 或已进入 MySQL 做题页的 TTLX 学生端 |
 
 启动后 Rust 前端会自动拉起 Python Agent（JSON Lines 双向通信）。命令行自检：
 
@@ -164,7 +164,7 @@ ttlx-studio/
 ├─ bin/ttlx-studio.exe          发行包中的已编译 Rust 前端
 ├─ data/                       运行时数据（空白；除 README 外被忽略）
 ├─ runs/                       运行产物（自动创建并被忽略）
-├─ docs/release-notes-v1.0.3.md
+├─ docs/release-notes-v1.1.0.md
 ├─ rust-ui/                    Rust 前端源码（egui / eframe）
 │  ├─ src/app.rs                页面、事件处理与状态
 │  ├─ src/bridge.rs             拉起 Python 侧车

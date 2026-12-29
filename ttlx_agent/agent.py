@@ -418,12 +418,14 @@ class Agent:
         return next((it for it in self.questions.items if it.get("kind") == "mysql_practical"), None)
 
     def wlks_status(self) -> dict[str, Any]:
-        proc = wlks_module.find_wlks_process()
+        clients = wlks_module.find_mysql_clients(self.config)
         record = self._practical_record()
         mysql = wlks_module.mysql_status(self.config, record)
         return {
-            "wlks_running": bool(proc),
-            "pid": proc["pid"] if proc else 0,
+            "wlks_running": any(c.get("kind") == "wlks" for c in clients),
+            "ttlx_running": any(c.get("kind") == "ttlx" for c in clients),
+            "mysql_clients": clients,
+            "pid": clients[0]["pid"] if clients else 0,
             "mysql": mysql,
             "question_count": self.questions.stats().get("mysql_practical", 0),
             "last_question_id": record.get("id") if record else None,
@@ -433,7 +435,7 @@ class Agent:
 
     def wlks_read_question(self) -> dict[str, Any]:
         try:
-            record = wlks_module.read_and_collect(self.questions)
+            record = wlks_module.read_and_collect(self.questions, self.config)
         except wlks_module.WlksError as exc:
             raise AgentError(str(exc)) from exc
         self._wlks_ai_plan = None

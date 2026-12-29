@@ -1,7 +1,8 @@
-"""WLKS (K_CLIENT.EXE) MySQL practice adapter.
+"""MySQL practice adapter for WLKS (K_CLIENT.EXE) and the TTLX client.
 
 * Reads the current question from the running practice client via Win32
-  rich-text controls (no clicking / no modification of the client).
+  rich-text controls (WLKS) or UI Automation (TTLX), without clicking or
+  modifying the client.
 * Parses the answer folder, database name and numbered tasks.
 * Talks to the local practice MySQL instance and can run SQL for learning.
 * Applies the worked db_bus guide on explicit confirmation, with file backups
@@ -30,6 +31,14 @@ class WlksError(RuntimeError):
     pass
 
 
+WLKS_PROCESS = "K_CLIENT.EXE"
+TTLX_PROCESS = "TTStuentExam"
+_CLIENT_META: dict[str, dict[str, str]] = {
+    "wlks": {"label": "WLKS · K_CLIENT", "source": "WLKS", "short": "WLKS K_CLIENT"},
+    "ttlx": {"label": "TTLX · 学生端", "source": "TTLX", "short": "TTLX 学生端"},
+}
+
+
 # --------------------------------------------------------------------------- Win32 reading
 
 if os.name == "nt":
@@ -50,9 +59,62 @@ if os.name == "nt":
 
 
 def find_wlks_process() -> dict[str, Any] | None:
-    for p in iter_processes(["K_CLIENT.EXE"]):
-        return {"pid": int(p.pid), "name": "K_CLIENT.EXE"}
+    for p in iter_processes([WLKS_PROCESS]):
+        return {"pid": int(p.pid), "name": WLKS_PROCESS}
     return None
+
+
+def _client_process_name(config: Any = None) -> str:
+    """Resolve the configured TTLX executable name without forcing ``.exe``."""
+    client: Any = None
+    if isinstance(config, dict):
+        client = config.get("client")
+    else:
+        client = getattr(config, "client", None)
+    if isinstance(client, dict):
+        name = str(client.get("process_name") or "").strip()
+        if len(name) >= 4:
+            return name
+    return TTLX_PROCESS
+
+
+def _ttlx_processes(process_name: str | None = None) -> list[dict[str, Any]]:
+    name = str(process_name or TTLX_PROCESS).strip()
+    out: list[dict[str, Any]] = []
+    for p in iter_processes([name]):
+        try:
+            actual = str(p.name() or name)
+        except Exception:
+            actual = name
+        out.append({"pid": int(p.pid), "name": actual, "kind": "ttlx", "label": _CLIENT_META["ttlx"]["label"]})
+    return out
+
+
+def find_ttlx_process(process_name: str | None = None) -> dict[str, Any] | None:
+    processes = _ttlx_processes(process_name)
+    if not processes:
+        return None
+    p = processes[0]
+    return {"pid": p["pid"], "name": p["name"]}
+
+
+def find_mysql_clients(config: Any = None) -> list[dict[str, Any]]:
+    """Return supported practice clients that are currently running.
+
+    TTLX is checked first because its MySQL exercise page is the newer
+    client.  WLKS remains supported unchanged; if TTLX is merely sitting on a
+    choice page, the reader below ignores it and falls through to WLKS.
+    """
+    out: list[dict[str, Any]] = []
+    for p in _ttlx_processes(_client_process_name(config)):
+        out.append(p)
+    wlks = find_wlks_process()
+    if wlks:
+        out.append({
+            "pid": wlks["pid"], "name": wlks["name"], "kind": "wlks",
+            "label": _CLIENT_META["wlks"]["label"],
+        })
+    return out
 
 
 def _pid_top_windows(pid: int) -> list[int]:
@@ -105,13 +167,8 @@ def _control_text(hwnd: int) -> str:
         return ""
 
 
-def read_current_text() -> dict[str, Any]:
-    """Return the visible/current question text from K_CLIENT.EXE without clicking."""
-    proc = find_wlks_process()
-    if not proc:
-        raise WlksError("未检测到 C:\\WLKS\\K_CLIENT.EXE 练习程序，请先打开它并进入 MySQL 题目")
-    if os.name != "nt":
-        raise WlksError("WLKS 读取仅支持 Windows")
+def _read_wlks_current_text(proc: dict[str, Any]) -> dict[str, Any]:
+    """Read WLKS's rich-text MySQL question without clicking."""
     candidates: list[dict[str, Any]] = []
     for top in _pid_top_windows(int(proc["pid"])):
         top_title = _window_title(top)
@@ -142,7 +199,9 @@ def read_current_text() -> dict[str, Any]:
     best = max(candidates, key=lambda c: c["score"])
     return {
         "pid": int(proc["pid"]),
-        "process": "K_CLIENT.EXE",
+        "process": WLKS_PROCESS,
+        "client": "wlks",
+        "source_label": _CLIENT_META["wlks"]["label"],
         "window_title": best["window_title"],
         "window_hwnd": best["window_hwnd"],
         "control_hwnd": best["control_hwnd"],
@@ -151,16 +210,182 @@ def read_current_text() -> dict[str, Any]:
     }
 
 
+def _norm_ui_text(value: Any) -> str:
+    return str(value or "").replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ").strip()
+
+
+def _read_ttlx_current_text(proc: dict[str, Any]) -> dict[str, Any]:
+    """Read the TTLX (.NET WinForms) MySQL exercise page through UIA only.
+
+    TTLX exposes two Edit controls on this page: ``txtTitle`` carries the
+    answer-folder note and ``txtQuestion`` the task body.  The raw Win32
+    WM_GETTEXT messages used for WLKS do not expose this custom control, so
+    use the same dependency-free UIA bridge as the choice-question reader.
+    No key, mouse or clipboard input is sent.
+    """
+    try:
+        from .automation import TTLXClient
+    except Exception as exc:  # pragma: no cover - only if bundled files are damaged
+        raise WlksError(f"加载 TTLX UI Automation 读取器失败：{exc}") from exc
+    reader = TTLXClient({"process_name": str(proc.get("name") or TTLX_PROCESS)})
+    candidates: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for top in _pid_top_windows(int(proc["pid"])):
+        if not bool(_u.IsWindowVisible(top)):
+            continue
+        top_title = _window_title(top)
+        try:
+            _root, nodes = reader._collect_nodes(top)
+        except Exception as exc:
+            detail = str(exc)
+            if detail not in errors:
+                errors.append(detail)
+            continue
+        # TTLX keeps earlier question panels alive after the user navigates
+        # through the paper, so their UIA elements are still in the same
+        # window.  They all report the same rectangle and IsOffscreen often
+        # stays false.  The active panel is the first one in raw-view tree
+        # order, not the longest text.  Pair each question with its adjacent
+        # title in that order and never mix a title from a previous panel.
+        entries: list[tuple[str, str]] = []
+        for n in nodes:
+            aid = str(n.get("automation_id") or "").casefold()
+            if aid not in {"txtquestion", "txttitle"}:
+                continue
+            text_part = _norm_ui_text(n.get("name"))
+            if text_part:
+                entries.append(("question" if aid == "txtquestion" else "title", text_part))
+        for idx, (role, question) in enumerate(entries):
+            if role != "question" or len(question) < 80:
+                continue
+            compact = re.sub(r"\s+", "", question).casefold()
+            # The same window also shows choice questions.  Only accept the
+            # page when both the MySQL practice markers and an answer-folder
+            # or task body are present.
+            if "mysql" not in compact or not any(
+                marker in compact for marker in ("连接地址", "登录用户名", "端口号")
+            ):
+                continue
+            title = ""
+            if idx + 1 < len(entries) and entries[idx + 1][0] == "title":
+                title = entries[idx + 1][1]
+            elif idx > 0 and entries[idx - 1][0] == "title":
+                title = entries[idx - 1][1]
+            text = question if not title else title + "\n" + question
+            candidate = {
+                "text": text,
+                "control_hwnd": 0,
+                "control_id": "txtQuestion+txtTitle",
+                "window_hwnd": int(top),
+                "window_title": top_title,
+                "window_visible": True,
+            }
+            # The first panel usually is the live page.  Verify its title is
+            # paired with its own task body before accepting it.
+            try:
+                parsed_candidate = parse_question(text, client="ttlx")
+            except Exception:
+                parsed_candidate = {}
+            if _is_valid_parsed_question(parsed_candidate):
+                candidates.insert(0, candidate)
+                break
+            candidates.append(candidate)
+    if not candidates:
+        if errors:
+            raise WlksError("TTLX 正在运行，但读取 MySQL 页面失败（Windows UI Automation）：" + "；".join(errors[:2]))
+        raise WlksError("TTLX 正在运行，但没有读取到 MySQL 实操题目文本（请确认当前在 MySQL 做题页）")
+    # Prefer the first verified active panel; otherwise return the earliest
+    # marker-looking candidate so read_current_text can report its specifics.
+    best = candidates[0]
+    return {
+        "pid": int(proc["pid"]),
+        "process": str(proc.get("name") or TTLX_PROCESS),
+        "client": "ttlx",
+        "source_label": _CLIENT_META["ttlx"]["label"],
+        "window_title": best["window_title"],
+        "window_hwnd": best["window_hwnd"],
+        "control_hwnd": best["control_hwnd"],
+        "control_id": best["control_id"],
+        "window_visible": best["window_visible"],
+        "text": best["text"],
+    }
+
+
+def _is_valid_parsed_question(parsed: dict[str, Any]) -> bool:
+    tasks = parsed.get("tasks") or []
+    return 1 <= len(tasks) <= 30 and bool(parsed.get("answer_folder") or parsed.get("database"))
+
+
+def read_current_text(config: Any = None) -> dict[str, Any]:
+    """Return the current MySQL question text from TTLX or WLKS (read-only).
+
+    A running client may be on a choice page rather than its MySQL page.  A
+    raw text is accepted only if the shared parser recognizes a practical
+    question; otherwise the next supported client is tried.  If no source has
+    a valid page, the most specific client error is raised for the UI.
+    """
+    if os.name != "nt":
+        raise WlksError("MySQL 题目读取仅支持 Windows")
+    clients = find_mysql_clients(config)
+    if not clients:
+        ttlx_name = _client_process_name(config)
+        raise WlksError(
+            "未检测到 WLKS K_CLIENT.EXE 或 TTLX "
+            f"{ttlx_name} 练习程序，请先打开客户端并进入 MySQL 题目"
+        )
+    errors: list[str] = []
+    fallback: dict[str, Any] | None = None
+    for proc in clients:
+        kind = str(proc.get("kind") or "wlks")
+        try:
+            raw = _read_ttlx_current_text(proc) if kind == "ttlx" else _read_wlks_current_text(proc)
+        except WlksError as exc:
+            errors.append(str(exc))
+            continue
+        except Exception as exc:
+            errors.append(f"{_CLIENT_META.get(kind, {}).get('short', kind)} 读取失败：{exc}")
+            continue
+        raw["client"] = kind
+        raw["source_label"] = _CLIENT_META.get(kind, _CLIENT_META["wlks"])["label"]
+        parsed = parse_question(str(raw.get("text") or ""), client=kind)
+        if _is_valid_parsed_question(parsed):
+            return raw
+        if fallback is None:
+            fallback = raw
+    if fallback is not None:
+        return fallback
+    if len(errors) == 1:
+        raise WlksError(errors[0])
+    raise WlksError("；".join(errors) if errors else "未读取到 MySQL 实操题目")
+
+
 # --------------------------------------------------------------------------- parsing
 
 _TASK_RE = re.compile(r"^\s*(\d+)\s*[、.．]\s*(.+)$")
 
 
-def parse_question(text: str) -> dict[str, Any]:
+def parse_question(text: str, *, client: str = "wlks") -> dict[str, Any]:
+    client_key = client if client in _CLIENT_META else "wlks"
+    meta = _CLIENT_META[client_key]
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    folder_m = re.search(r"答题文件夹为[“\"]([^”\"]+)[”\"]", text)
+    folder_m = re.search(
+        r"(?:当前)?(?:试题|答题|考试|考生)文件夹\s*(?:为|是)?\s*[：:]?\s*[“\"']([^”\"']+)[”\"']",
+        text,
+    )
+    if not folder_m:
+        # Some TTLX questions show the folder as an unquoted absolute path
+        # after a colon (for example ``当前试题文件夹：C:\TTLX\...\1``).
+        folder_m = re.search(
+            r"(?:当前)?(?:试题|答题|考试|考生)文件夹\s*(?:为|是)?\s*[：:]\s*([A-Za-z]:\\[^\r\n。；;\"“”']+)",
+            text,
+        )
     answer_folder = folder_m.group(1) if folder_m else ""
-    db_m = re.search(r"数据库\s*([A-Za-z_][A-Za-z0-9_]*)", text)
+    answer_folder = answer_folder.strip().rstrip("，。；;")
+    db_m = re.search(
+        r"(?:数据库|Database)\s*(?:名称为|名为|为|是|[:：])?\s*([A-Za-z_][A-Za-z0-9_]*)",
+        text,
+        re.IGNORECASE,
+    )
     database = db_m.group(1) if db_m else ""
     host_m = re.search(r"连接地址为\s*([^\s\n]+)", text)
     user_m = re.search(r"登录用户名为\s*([^\s\n]+)", text)
@@ -188,7 +413,7 @@ def parse_question(text: str) -> dict[str, Any]:
     elif database:
         title = f"MySQL 实操 · {database}"
     else:
-        title = "WLKS MySQL 实操题"
+        title = f"{meta['short']} MySQL 实操题"
     qid = "wlks-mysql-" + hashlib.sha1(re.sub(r"\s+", "", text).encode("utf-8")).hexdigest()[:12]
     mysql = {
         "host": host_m.group(1) if host_m else "localhost",
@@ -210,20 +435,21 @@ def parse_question(text: str) -> dict[str, Any]:
         "options": [],
         "explanation": "",
         "mnemonic": "",
-        "sources": ["WLKS · K_CLIENT"],
-        "source_ids": ["WLKS"],
+        "sources": [meta["label"]],
+        "source_ids": [meta["source"]],
+        "client": client_key,
         "tags": ["MySQL", "实操"],
     }
 
 
-def read_and_collect(store: Any) -> dict[str, Any]:
-    raw = read_current_text()
-    parsed = parse_question(raw["text"])
-    tasks = parsed.get("tasks") or []
-    if not (1 <= len(tasks) <= 30) or (not parsed.get("answer_folder") and not parsed.get("database")):
+def read_and_collect(store: Any, config: Any = None) -> dict[str, Any]:
+    raw = read_current_text(config)
+    parsed = parse_question(str(raw.get("text") or ""), client=str(raw.get("client") or "wlks"))
+    if not _is_valid_parsed_question(parsed):
         raise WlksError("读取到的文本不像 MySQL 实操题目（可能是评分或检测结果窗口），未收集。请回到答题界面后重试")
     parsed["collected_at"] = datetime.now().isoformat(timespec="seconds")
-    parsed["source_window"] = raw.get("window_title") or "答题"
+    parsed["source_window"] = raw.get("source_label") or raw.get("window_title") or "答题"
+    parsed["source_process"] = raw.get("process") or ""
     parsed["guide_available"] = build_guide(parsed) is not None
     store.upsert(parsed)
     return parsed
@@ -288,8 +514,15 @@ def _json_value(v: Any) -> Any:
 
 
 def mysql_status(config: Any, record: dict[str, Any] | None = None) -> dict[str, Any]:
-    proc = find_wlks_process()
-    base: dict[str, Any] = {"wlks_running": bool(proc), "pid": proc["pid"] if proc else 0}
+    clients = find_mysql_clients(config)
+    wlks_running = any(c.get("kind") == "wlks" for c in clients)
+    ttlx_running = any(c.get("kind") == "ttlx" for c in clients)
+    base: dict[str, Any] = {
+        "wlks_running": wlks_running,
+        "ttlx_running": ttlx_running,
+        "mysql_clients": clients,
+        "pid": clients[0]["pid"] if clients else 0,
+    }
     try:
         conn, port = _connect(config, record)
     except Exception as exc:

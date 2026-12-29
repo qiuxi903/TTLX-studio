@@ -451,6 +451,7 @@ class TTLXClient:
         seen: set[tuple] = set()
         while stack:
             parent, depth = stack.pop()
+            children_to_visit: list[tuple[Any, int]] = []
             try:
                 child = walker.GetFirstChildElement(parent)
             except Exception:
@@ -481,13 +482,19 @@ class TTLXClient:
                                 seen.add(sig)
                                 nodes.append(rec)
                     if depth < 16:
-                        stack.append((child, depth + 1))
+                        children_to_visit.append((child, depth + 1))
                 except Exception:
                     pass
                 try:
                     child = walker.GetNextSiblingElement(child)
                 except Exception:
                     break
+            # The raw-view walker yields siblings in screen/tree order (the
+            # active TTLX question panel is first).  A plain LIFO push of
+            # siblings would reverse that order; push in reverse so the first
+            # child's subtree is visited first, matching the real UI order.
+            for item in reversed(children_to_visit):
+                stack.append(item)
         return root_rect, nodes
 
     def _parse_state(self, root_rect: dict[str, int], nodes: list[dict[str, Any]]) -> dict[str, Any]:

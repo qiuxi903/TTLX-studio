@@ -1,6 +1,6 @@
-// WLKS MySQL practical-practice workspace (simplified, offline-first).
+// MySQL practical-practice workspace for WLKS / TTLX (offline-first).
 //
-// Three clear steps: 1) read the current WLKS question, 2) study or apply the
+// Three clear steps: 1) read the current WLKS / TTLX question, 2) study or apply the
 // built-in worked guide, 3) practise SQL in the local runner.  Only the
 // optional AI explanation needs the network; everything else runs locally.
 
@@ -51,7 +51,17 @@ impl TtlxApp {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     if let Some(st) = &status {
-                        chip(ui, if st.wlks_running { "● K_CLIENT 运行中" } else { "● K_CLIENT 未运行" }, if st.wlks_running { GREEN } else { RED });
+                        let client_running = st.wlks_running || st.ttlx_running;
+                        let client_label = if st.wlks_running && st.ttlx_running {
+                            "● TTLX / K_CLIENT 运行中"
+                        } else if st.ttlx_running {
+                            "● TTLX 运行中"
+                        } else if st.wlks_running {
+                            "● K_CLIENT 运行中"
+                        } else {
+                            "● WLKS / TTLX 未运行"
+                        };
+                        chip(ui, client_label, if client_running { GREEN } else { RED });
                         if st.mysql.connected {
                             chip(ui, &format!("● MySQL 已连接 :{}", st.mysql.port.unwrap_or(0)), GREEN);
                         } else if st.mysql.server_online {
@@ -85,7 +95,7 @@ impl TtlxApp {
                         let text = if st.mysql.server_online {
                             st.mysql.error.clone()
                         } else {
-                            format!("MySQL 未连接：{}。请确认练习环境已启动（本地 MySQL 端口 6033 或 3306）。", st.mysql.error)
+                            format!("MySQL 未连接：{}。请确认练习环境已启动（本地 MySQL 默认尝试端口 6033 / 3306）。", st.mysql.error)
                         };
                         tinted_frame(AMBER_SOFT, AMBER_SOFT_BORDER).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
@@ -160,7 +170,7 @@ impl TtlxApp {
                         });
                     }
                     None => {
-                        ui.label(RichText::new(if loading { "正在读取 WLKS 当前题目…" } else { "还没有读取到题目。打开 C:\\WLKS\\K_CLIENT.EXE 并进入 MySQL 题目后，点击右上角「读取当前题目」。" }).size(12.6).color(if loading { ACCENT_LIGHT } else { MUTED }));
+                        ui.label(RichText::new(if loading { "正在读取 MySQL 当前题目…" } else { "还没有读取到题目。请先在 WLKS K_CLIENT.EXE 或 TTLX 学生端进入 MySQL 做题页，再点击右上角「读取当前题目」。" }).size(12.6).color(if loading { ACCENT_LIGHT } else { MUTED }));
                         if let Some(last) = self.questions.iter().find(|q| q.kind == "mysql_practical").cloned() {
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {

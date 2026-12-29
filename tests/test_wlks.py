@@ -36,6 +36,141 @@ id（管理员编号）        int        10        主键，自动增长
 9、在试题文件中已经给出了创建存储过程的部分语句的文件procedure.txt，请打开文件procedure.txt根据题干要求作答，删除【？】填空标志后（每一个标识标识代表一个空）补充完整空缺的内容，要求创建一个名称为pro_GetDriverName存储过程，该存储过程接受一个输入参数 in_platenum，类型为 VARCHAR(20)，代表要查询的公交车牌号，能够根据输入的公交车牌号快速检索并输出与该车牌号关联的其中一名司机姓名，即有一个输出参数 driver_name，类型为 VARCHAR(50)，用于输出查询到的司机姓名，创建存储过程保存在数据库中。
 """
 
+TTLX_TITLE = (
+    "<<答题说明>>\r\n"
+    "按“答题”按钮打开Navicat，当前试题文件夹为"
+    "“C:\\TTLX\\TTLXExercise\\demo-student\\20261229\\QQ0000-0001\\MYSQLDB\\1”。\r\n"
+)
+
+# Synthetic TTLX MySQL page.  It follows the real page's control/text layout
+# without copying any live exercise or personal data.
+TTLX_QUESTION = """---------------------------------------------------------------------------
+注意事项：
+请利用图形化管理界面或者MySQL命令行工具，在指定的试题数据库中进行答题。
+MySQL连接地址为localhost
+MySQL登录用户名为root
+MySQL端口号为3306
+MySQL密码为空
+---------------------------------------------------------------------------
+在数据库 db_class 中包含了 tb_student 学生表和 tb_score 成绩表。
+上述数据库及数据表已经创建，请按要求完成以下操作。
+1. 创建一个日志表 tb_log，lno int(11) 自动增长主键，sname varchar(255) 非空。
+2. 在 tb_score 中添加一条记录：学号 1，课程 SQL，分数 95。
+3. 删除 tb_score 中学号为 2 的记录。
+4. 为 tb_score 的 stuid 字段增加外键约束 fk_student。
+5. 查询每名学生的总成绩，要求显示学生姓名、总成绩。
+（注意: 请将该语句以tj11.sql为文件名保存在考生文件夹中，否则没有成绩）
+6. 查询每门课程的平均分并按平均分倒序排序。
+7. 创建查询成绩大于 60 的视图 v_pass。
+8. 补全触发器文件，在插入学生前写日志。
+（在考生文件夹中“触发器.txt”已经给出部分程序）
+9. 补全存储过程文件，按学生编号计算总成绩。
+（在考生文件夹中“存储过程.txt”已经给出部分程序）
+"""
+
+
+def test_parse_ttlx_mysql_question_text():
+    q = parse_question(TTLX_TITLE + TTLX_QUESTION, client="ttlx")
+    assert q["kind"] == "mysql_practical" and q["database"] == "db_class"
+    assert q["answer_folder"] == r"C:\TTLX\TTLXExercise\demo-student\20261229\QQ0000-0001\MYSQLDB\1"
+    assert len(q["tasks"]) == 9 and [t["no"] for t in q["tasks"]] == list(range(1, 10))
+    assert q["tasks"][0]["no"] == 1 and "自动增长主键" in q["tasks"][0]["text"]
+    assert q["tasks"][8]["no"] == 9 and "存储过程文件" in q["tasks"][8]["text"]
+    assert q["mysql"]["ports"] == [3306] and q["mysql"]["password"] == ""
+    assert q["mysql"]["host"] == "localhost" and q["mysql"]["user"] == "root"
+    assert q["sources"] == ["TTLX · 学生端"] and q["source_ids"] == ["TTLX"]
+    assert q["client"] == "ttlx" and q["id"].startswith("wlks-mysql-")
+    assert build_guide(q) is None  # no db_bus worked guide for a TTLX exam database
+    unquoted = TTLX_TITLE.replace("文件夹为“", "文件夹：").replace("”。", "\r\n")
+    assert parse_question(unquoted + TTLX_QUESTION, client="ttlx")["answer_folder"] == q["answer_folder"]
+
+
+def test_read_ttlx_page_extracts_title_and_question_via_uia(monkeypatch):
+    from types import SimpleNamespace
+
+    from ttlx_agent import wlks as wm
+    from ttlx_agent.automation import TTLXClient
+
+    # TTLX leaves previously visited panels in the same RawView tree.  The
+    # active MySQL panel is first; a longer stale panel must not win by length.
+    stale_title = "<<答题说明>>\n当前试题文件夹为“C:\\TTLX\\TTLXExercise\\stale\\WIN\\1”。"
+    stale_question = TTLX_QUESTION.replace("db_class", "db_stale") + "\n" + "（过期页面填充）" * 80
+    nodes = [
+        {"name": TTLX_QUESTION, "automation_id": "txtQuestion", "control_type": 50004},
+        {"name": TTLX_TITLE, "automation_id": "txtTitle", "control_type": 50004},
+        {"name": "A. 不是 MySQL 实操题干", "automation_id": "", "control_type": 50013},
+        {"name": stale_question, "automation_id": "txtQuestion", "control_type": 50004},
+        {"name": stale_title, "automation_id": "txtTitle", "control_type": 50004},
+    ]
+    monkeypatch.setattr(wm, "_pid_top_windows", lambda pid: [4321])
+    monkeypatch.setattr(wm, "_u", SimpleNamespace(IsWindowVisible=lambda hwnd: True))
+    monkeypatch.setattr(wm, "_window_title", lambda hwnd: "StartExam")
+    monkeypatch.setattr(
+        TTLXClient, "_collect_nodes",
+        lambda self, hwnd: ({"x": 0, "y": 0, "w": 1920, "h": 1040}, nodes),
+    )
+    raw = wm._read_ttlx_current_text({"pid": 99, "name": "TTStuentExam.exe"})
+    assert raw["client"] == "ttlx" and raw["pid"] == 99
+    assert raw["source_label"] == "TTLX · 学生端" and raw["control_id"] == "txtQuestion+txtTitle"
+    normalized_title = TTLX_TITLE.replace("\r\n", "\n").strip()
+    assert raw["text"] == normalized_title + "\n" + TTLX_QUESTION.strip()
+    assert wm.parse_question(raw["text"], client="ttlx")["database"] == "db_class"
+    assert "db_stale" not in raw["text"]
+    assert raw["window_title"] == "StartExam"
+
+
+def test_read_current_text_uses_ttlx_and_falls_back_to_wlks_on_choice_page(monkeypatch):
+    from ttlx_agent import wlks as wm
+
+    clients = [
+        {"pid": 1, "name": "TTStuentExam.exe", "kind": "ttlx", "label": "TTLX · 学生端"},
+        {"pid": 2, "name": "K_CLIENT.EXE", "kind": "wlks", "label": "WLKS · K_CLIENT"},
+    ]
+    monkeypatch.setattr(wm, "find_mysql_clients", lambda config=None: clients)
+    monkeypatch.setattr(
+        wm, "_read_ttlx_current_text",
+        lambda proc: {"client": "ttlx", "process": proc["name"], "text": TTLX_TITLE + TTLX_QUESTION},
+    )
+
+    def should_not_read_wlks(proc):
+        raise AssertionError("WLKS must not win when TTLX already has a valid MySQL page")
+
+    monkeypatch.setattr(wm, "_read_wlks_current_text", should_not_read_wlks)
+    raw = wm.read_current_text()
+    assert raw["client"] == "ttlx" and raw["source_label"] == "TTLX · 学生端"
+    assert wm.parse_question(raw["text"], client="ttlx")["answer_folder"].startswith("C:\\TTLX\\")
+
+    def ttlx_choice_page(proc):
+        raise wm.WlksError("TTLX 正在运行，但没有读取到 MySQL 实操题目文本（请确认当前在 MySQL 做题页）")
+
+    monkeypatch.setattr(wm, "_read_ttlx_current_text", ttlx_choice_page)
+    monkeypatch.setattr(
+        wm, "_read_wlks_current_text",
+        lambda proc: {"client": "wlks", "process": proc["name"], "text": SAMPLE},
+    )
+    raw = wm.read_current_text()
+    assert raw["client"] == "wlks" and raw["source_label"] == "WLKS · K_CLIENT"
+
+
+def test_read_and_collect_registers_ttlx_source_and_folder(tmp_path, monkeypatch):
+    from ttlx_agent import wlks as wm
+
+    seen = {}
+
+    def fake_read(config=None):
+        seen["config"] = config
+        return {"client": "ttlx", "process": "TTStuentExam.exe", "text": TTLX_TITLE + TTLX_QUESTION}
+
+    monkeypatch.setattr(wm, "read_current_text", fake_read)
+    store = QuestionStore(tmp_path / "questions.json")
+    cfg = {"client": {"process_name": "TTStuentExam"}}
+    q = wm.read_and_collect(store, cfg)
+    assert seen["config"] is cfg and q["sources"] == ["TTLX · 学生端"]
+    assert q["source_ids"] == ["TTLX"] and q["source_process"] == "TTStuentExam.exe"
+    saved = store.get(q["id"])
+    assert saved and saved["answer_folder"].endswith("\\MYSQLDB\\1") and saved["database"] == "db_class"
+    assert saved["mysql"]["ports"] == [3306]
+
 
 def test_parse_wlks_question_text():
     q = parse_question(SAMPLE)

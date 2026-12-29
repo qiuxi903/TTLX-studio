@@ -392,6 +392,8 @@ pub struct WlksStatus {
     #[serde(default)]
     pub wlks_running: bool,
     #[serde(default)]
+    pub ttlx_running: bool,
+    #[serde(default)]
     pub pid: u32,
     #[serde(default)]
     pub mysql: WlksMysqlStatus,
