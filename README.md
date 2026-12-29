@@ -6,8 +6,8 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ## 当前版本
 
-- **v1.2.0** · Windows x64 便携包内置 Python 3.12.10 运行时，无需安装 Python / pip / 测试环境；继续包含 TTLX MySQL 适配与数据库双写
-- 发行说明：[docs/release-notes-v1.2.0.md](docs/release-notes-v1.2.0.md)
+- **v1.2.1** · 修复 MySQL 读取后无法参考解答 / AI 解析；题干按题号拆分、AI Markdown 排版、TTLX 原生快速读题与耗时反馈；便携包内置 Python 3.12.10
+- 发行说明：[docs/release-notes-v1.2.1.md](docs/release-notes-v1.2.1.md)
 - 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
 
 ### 从空白数据开始
@@ -172,6 +172,8 @@ ttlx-studio/
 ├─ bin/ttlx-studio.exe          发行包中的已编译 Rust 前端
 ├─ data/                       运行时数据（空白；除 README 外被忽略）
 ├─ runs/                       运行产物（自动创建并被忽略）
+├─ docs/release-notes-v1.2.1.md
+├─ docs/release-notes-v1.2.0.md
 ├─ docs/release-notes-v1.1.1.md
 ├─ docs/release-notes-v1.1.0.md
 ├─ rust-ui/                    Rust 前端源码（egui / eframe）

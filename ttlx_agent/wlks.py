@@ -234,6 +234,65 @@ def _read_ttlx_current_text(proc: dict[str, Any]) -> dict[str, Any]:
         if not bool(_u.IsWindowVisible(top)):
             continue
         top_title = _window_title(top)
+        # Fast path: TTLX leaves hundreds of stale UIA elements alive after
+        # navigating; walking all UIA properties can take hundreds of ms.
+        # EnumChildWindows + WM_GETTEXT is ordered with the active panel's
+        # edits first (question, then "<<答题说明>>" title) and takes only a
+        # few ms.  Return as soon as that first active MySQL pair validates;
+        # fall back to the full UIA walk only when the native path is absent.
+        try:
+            _native_root, native_nodes = reader._native_snapshot(top)
+        except Exception:
+            native_nodes = []
+        pending_question = ""
+        pending_title = ""
+        for native_node in native_nodes:
+            if int(native_node.get("control_type") or 0) != 50004:
+                continue
+            native_text = _norm_ui_text(native_node.get("name"))
+            if len(native_text) < 80:
+                continue
+            if native_text.startswith("<<答题说明>>"):
+                if pending_question:
+                    native_question, pending_question = pending_question, ""
+                    native_title = native_text
+                elif not pending_title:
+                    pending_title = native_text
+                    continue
+                else:
+                    continue
+            else:
+                if pending_title:
+                    native_question, native_title, pending_title = native_text, pending_title, ""
+                elif pending_question:
+                    pending_question = native_text
+                    continue
+                else:
+                    pending_question = native_text
+                    continue
+            native_compact = re.sub(r"\s+", "", native_question).casefold()
+            if "mysql" not in native_compact or not any(
+                marker in native_compact for marker in ("连接地址", "登录用户名", "端口号")
+            ):
+                continue
+            native_text_full = native_title + "\n" + native_question
+            try:
+                native_parsed = parse_question(native_text_full, client="ttlx")
+            except Exception:
+                native_parsed = {}
+            if _is_valid_parsed_question(native_parsed):
+                return {
+                    "pid": int(proc["pid"]),
+                    "process": str(proc.get("name") or TTLX_PROCESS),
+                    "client": "ttlx",
+                    "source_label": _CLIENT_META["ttlx"]["label"],
+                    "window_title": top_title,
+                    "window_hwnd": int(top),
+                    "control_hwnd": 0,
+                    "control_id": "native:txtQuestion+txtTitle",
+                    "window_visible": True,
+                    "text": native_text_full,
+                }
         try:
             _root, nodes = reader._collect_nodes(top)
         except Exception as exc:
@@ -362,6 +421,26 @@ def read_current_text(config: Any = None) -> dict[str, Any]:
 # --------------------------------------------------------------------------- parsing
 
 _TASK_RE = re.compile(r"^\s*(\d+)\s*[、.．]\s*(.+)$")
+_INTRO_SEPARATOR_RE = re.compile(r"^[-=_—─\s]{4,}$")
+
+
+def _clean_question_intro(lines: list[str]) -> str:
+    """Keep the non-task instructions as their own tidy block for the UI."""
+    out: list[str] = []
+    blank_pending = False
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or _INTRO_SEPARATOR_RE.fullmatch(line):
+            if out:
+                blank_pending = True
+            continue
+        if blank_pending and out and out[-1] != "":
+            out.append("")
+        out.append(line)
+        blank_pending = False
+    while out and out[-1] == "":
+        out.pop()
+    return "\n".join(out).strip()
 
 
 def parse_question(text: str, *, client: str = "wlks") -> dict[str, Any]:
@@ -395,6 +474,7 @@ def parse_question(text: str, *, client: str = "wlks") -> dict[str, Any]:
     ports = [int(x) for x in re.findall(r"\d+", ports_m.group(1))] if ports_m else []
     tasks: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
+    intro_lines: list[str] = []
     for raw_line in text.split("\n"):
         m = _TASK_RE.match(raw_line)
         if m:
@@ -404,6 +484,8 @@ def parse_question(text: str, *, client: str = "wlks") -> dict[str, Any]:
             current = {"no": int(m.group(1)), "text": m.group(2).strip()}
         elif current is not None:
             current["text"] += "\n" + raw_line
+        else:
+            intro_lines.append(raw_line)
     if current:
         current["text"] = current["text"].strip()
         tasks.append(current)
@@ -427,6 +509,7 @@ def parse_question(text: str, *, client: str = "wlks") -> dict[str, Any]:
         "type_label": "MySQL 实操",
         "title": title,
         "stem": text,
+        "intro": _clean_question_intro(intro_lines),
         "tasks": tasks,
         "answer_folder": answer_folder,
         "database": database,
@@ -451,8 +534,12 @@ def read_and_collect(store: Any, config: Any = None) -> dict[str, Any]:
     parsed["source_window"] = raw.get("source_label") or raw.get("window_title") or "答题"
     parsed["source_process"] = raw.get("process") or ""
     parsed["guide_available"] = build_guide(parsed) is not None
-    store.upsert(parsed)
-    return parsed
+    # ``upsert`` merges a repeated practical question under its ORIGINAL id.
+    # Returning ``parsed`` here used to hand the UI a fresh hash id that was not
+    # in the store; the following wlks_guide / wlks_ai_analyze calls then said
+    # "还没有收集到 MySQL 实操题".  Always return the record actually stored.
+    saved = store.upsert(parsed)
+    return saved
 
 
 # --------------------------------------------------------------------------- MySQL helpers

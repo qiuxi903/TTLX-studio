@@ -35,6 +35,9 @@ impl TtlxApp {
             let confirm = self.wlks_apply_confirm;
             let loading = self.wlks_loading;
             let ai_running = self.wlks_ai_running;
+            let ai_started = self.wlks_ai_started;
+            let ai_latency_ms = self.wlks_ai_latency_ms;
+            let ai_markdown = self.wlks_ai_markdown.clone();
             let ai_apply_ready = self.wlks_ai_apply_ready;
             let ai_apply_confirm = self.wlks_ai_apply_confirm;
             let ai_applying = self.wlks_ai_applying;
@@ -142,28 +145,27 @@ impl TtlxApp {
                             ui.label(RichText::new(format!("答题文件夹：{}", q.answer_folder)).size(11.8).color(FAINT));
                         }
                         ui.add_space(6.0);
-                        let mut stem_scroll = egui::ScrollArea::vertical().id_source("wlks_stem_scroll_light").auto_shrink([false, false]).max_height(210.0);
-                        if reset_scroll {
-                            stem_scroll = stem_scroll.vertical_scroll_offset(0.0);
-                        }
-                        egui::CollapsingHeader::new(RichText::new("查看完整题干与全部任务").size(12.8).color(ACCENT_LIGHT))
-                            .id_source("wlks_stem_fold_light")
-                            .default_open(false)
-                            .show(ui, |ui| {
-                                soft_frame().show(ui, |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    stem_scroll.show(ui, |ui| {
-                                        ui.add(egui::Label::new(RichText::new(&q.stem).size(12.3).color(TEXT_SOFT)).wrap());
-                                    });
-                                });
-                            });
+                        render_mysql_question_details(ui, q, reset_scroll);
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.add_enabled_ui(ai_ready && !ai_running, |ui| {
-                                if l_secondary_btn(ui, if ai_running { "AI 解析中…" } else { "AI 解析（需联网）" }, 152.0).clicked() {
+                                let ai_label = if ai_running {
+                                    let secs = ai_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+                                    format!("AI 解析中… {secs}s")
+                                } else {
+                                    "AI 解析（需联网）".to_string()
+                                };
+                                if l_secondary_btn(ui, &ai_label, if ai_running { 172.0 } else { 152.0 }).clicked() {
                                     do_ai = true;
                                 }
                             });
+                            if let Some(ms) = ai_latency_ms {
+                                chip(ui, &format!("上次耗时 {:.1}s", ms as f64 / 1000.0), MUTED);
+                            }
+                            if ai_running {
+                                ui.spinner();
+                                ui.label(RichText::new("模型正在生成结构化解析与可执行步骤，请稍候").size(11.4).color(ACCENT_LIGHT));
+                            }
                             if !ai_ready {
                                 ui.label(RichText::new("可选功能，未配置模型时可在「设置」填写 API Key；不影响下方参考解答与 SQL 练习台。").size(11.4).color(FAINT));
                             }
@@ -211,8 +213,8 @@ impl TtlxApp {
                     ui.add_space(6.0);
                     soft_frame().show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        egui::ScrollArea::vertical().id_source("wlks_ai_scroll_light").auto_shrink([false, false]).max_height(260.0).show(ui, |ui| {
-                            ui.add(egui::Label::new(RichText::new(&self.wlks_ai_markdown).size(12.5).color(TEXT_SOFT)).wrap());
+                        egui::ScrollArea::vertical().id_source("wlks_ai_scroll_light").auto_shrink([false, false]).max_height(420.0).show(ui, |ui| {
+                            render_mysql_markdown(ui, &ai_markdown);
                         });
                     });
                     if ai_apply_confirm {
@@ -465,6 +467,9 @@ impl TtlxApp {
             }
         });
 
+        if self.wlks_ai_running {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
         if do_refresh {
             self.refresh_wlks();
         }
@@ -498,6 +503,289 @@ impl TtlxApp {
         if let Some(qid) = do_load_last {
             self.wlks_load_collected(&qid);
         }
+    }
+}
+
+fn mysql_intro_fallback(q: &FlatQuestion) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for raw in q.stem.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            if !out.is_empty() && out.last().map(|s| !s.is_empty()).unwrap_or(false) {
+                out.push(String::new());
+            }
+            continue;
+        }
+        if line.chars().count() >= 4
+            && line.chars().all(|c| matches!(c, '-' | '_' | '=' | '—' | '─') || c.is_whitespace())
+        {
+            continue;
+        }
+        let starts_task = q.tasks.iter().any(|task| {
+            let prefix = task.no.to_string();
+            match line.strip_prefix(&prefix) {
+                Some(rest) => {
+                    let rest = rest.trim_start();
+                    rest.starts_with('.') || rest.starts_with('．') || rest.starts_with('、')
+                }
+                None => false,
+            }
+        });
+        if starts_task {
+            break;
+        }
+        out.push(line.to_string());
+    }
+    while out.last().map(|s| s.is_empty()).unwrap_or(false) {
+        out.pop();
+    }
+    out.join("\n")
+}
+
+fn mysql_intro_text(q: &FlatQuestion) -> String {
+    let clean = q.intro.trim();
+    if !clean.is_empty() {
+        clean.to_string()
+    } else {
+        mysql_intro_fallback(q)
+    }
+}
+
+fn render_mysql_question_details(ui: &mut egui::Ui, q: &FlatQuestion, reset_scroll: bool) {
+    let heading = if q.tasks.is_empty() {
+        "题目说明（完整题干）".to_string()
+    } else {
+        format!("题目说明与全部任务（{} 项 · 已按题号整理）", q.tasks.len())
+    };
+    egui::CollapsingHeader::new(RichText::new(heading).size(13.0).strong().color(ACCENT_LIGHT))
+        .id_source("wlks_stem_fold_light")
+        .default_open(true)
+        .show(ui, |ui| {
+            let mut details_scroll = egui::ScrollArea::vertical()
+                .id_source("wlks_stem_scroll_light")
+                .auto_shrink([false, false])
+                .max_height(430.0);
+            if reset_scroll {
+                details_scroll = details_scroll.vertical_scroll_offset(0.0);
+            }
+            details_scroll.show(ui, |ui| {
+                let intro = mysql_intro_text(q);
+                if !intro.is_empty() {
+                    ui.label(RichText::new("其他内容 · 题目说明 / 数据库信息").size(12.3).strong().color(ACCENT_LIGHT));
+                    ui.add_space(3.0);
+                    soft_frame().show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.add(egui::Label::new(RichText::new(&intro).size(12.2).color(TEXT_SOFT)).wrap());
+                    });
+                    ui.add_space(8.0);
+                }
+                if q.tasks.is_empty() {
+                    if intro.is_empty() {
+                        soft_frame().show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.add(egui::Label::new(RichText::new(&q.stem).size(12.2).color(TEXT_SOFT)).wrap());
+                        });
+                    }
+                } else {
+                    ui.label(RichText::new(format!("全部任务（逐题分开 · {} 项）", q.tasks.len())).size(12.3).strong().color(ACCENT_LIGHT));
+                    ui.add_space(4.0);
+                    for task in &q.tasks {
+                        egui::Frame::none()
+                            .fill(CARD_ALT)
+                            .rounding(egui::Rounding::same(8.0))
+                            .inner_margin(egui::Margin::same(9.0))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(RichText::new(format!("题目 {:02}", task.no)).size(12.4).strong().color(ACCENT_LIGHT));
+                                ui.add_space(3.0);
+                                ui.add(egui::Label::new(RichText::new(task.text.trim()).size(12.4).color(TEXT_SOFT)).wrap());
+                            });
+                        ui.add_space(5.0);
+                    }
+                }
+            });
+        });
+}
+
+fn markdown_is_rule(line: &str) -> bool {
+    let chars: Vec<char> = line.chars().collect();
+    chars.len() >= 3 && chars.iter().all(|c| matches!(c, '-' | '*' | '_' | ' '))
+}
+
+fn markdown_is_ordered_item(line: &str) -> bool {
+    let mut chars = line.chars().peekable();
+    let mut digits = 0usize;
+    while let Some(c) = chars.peek() {
+        if c.is_ascii_digit() {
+            digits += 1;
+            chars.next();
+        } else {
+            break;
+        }
+    }
+    digits > 0 && matches!(chars.next(), Some('.' | '．' | '、' | ')'))
+}
+
+fn markdown_append_text(job: &mut egui::text::LayoutJob, text: &str, size: f32, color: Color32, strong: bool, code: bool) {
+    if text.is_empty() {
+        return;
+    }
+    let format = if code {
+        egui::text::TextFormat {
+            font_id: egui::FontId::monospace((size - 0.3).max(9.0)),
+            color: TEXT,
+            background: INPUT,
+            ..Default::default()
+        }
+    } else {
+        egui::text::TextFormat {
+            font_id: egui::FontId::proportional(if strong { size + 0.25 } else { size }),
+            color: if strong { TEXT } else { color },
+            ..Default::default()
+        }
+    };
+    job.append(text, 0.0, format);
+}
+
+fn markdown_inline(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = ui.available_width().max(120.0);
+    let mut rest = text;
+    let mut plain = String::new();
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("**") {
+            if let Some(end) = after.find("**") {
+                markdown_append_text(&mut job, &plain, size, color, false, false);
+                plain.clear();
+                markdown_append_text(&mut job, &after[..end], size, color, true, false);
+                rest = &after[end + 2..];
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix('`') {
+            if let Some(end) = after.find('`') {
+                markdown_append_text(&mut job, &plain, size, color, false, false);
+                plain.clear();
+                markdown_append_text(&mut job, &after[..end], size, color, false, true);
+                rest = &after[end + 1..];
+                continue;
+            }
+        }
+        let ch = rest.chars().next().unwrap();
+        plain.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+    markdown_append_text(&mut job, &plain, size, color, false, false);
+    if !job.sections.is_empty() {
+        ui.add(egui::Label::new(job));
+    }
+}
+
+fn render_mysql_markdown(ui: &mut egui::Ui, markdown: &str) {
+    let lines: Vec<&str> = markdown.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let raw = lines[i];
+        let trimmed = raw.trim();
+        if let Some(after) = trimmed.strip_prefix("```") {
+            let lang = after.trim();
+            i += 1;
+            let mut code: Vec<&str> = Vec::new();
+            while i < lines.len() && !lines[i].trim_start().starts_with("```") {
+                code.push(lines[i].trim_end());
+                i += 1;
+            }
+            if i < lines.len() {
+                i += 1;
+            }
+            if !lang.is_empty() {
+                ui.label(RichText::new(lang).size(10.5).monospace().color(MUTED));
+            }
+            egui::Frame::none()
+                .fill(INPUT)
+                .rounding(egui::Rounding::same(8.0))
+                .inner_margin(egui::Margin::same(10.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(code.join("\n")).monospace().size(12.0).color(TEXT)).wrap());
+                });
+            ui.add_space(5.0);
+            continue;
+        }
+        if trimmed.is_empty() {
+            ui.add_space(4.0);
+            i += 1;
+            continue;
+        }
+        if markdown_is_rule(trimmed) {
+            ui.separator();
+            i += 1;
+            continue;
+        }
+        if trimmed.starts_with('|') {
+            let mut rows: Vec<String> = Vec::new();
+            while i < lines.len() && lines[i].trim().starts_with('|') {
+                let row = lines[i].trim().trim_matches('|');
+                i += 1;
+                let cells: Vec<&str> = row.split('|').map(|c| c.trim()).collect();
+                if cells.iter().all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':' | ' '))) {
+                    continue;
+                }
+                rows.push(cells.join("   │   "));
+            }
+            egui::Frame::none()
+                .fill(INPUT)
+                .rounding(egui::Rounding::same(6.0))
+                .inner_margin(egui::Margin::same(8.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(rows.join("\n")).monospace().size(11.6).color(TEXT)).wrap());
+                });
+            ui.add_space(4.0);
+            continue;
+        }
+        let heading_marks = trimmed.chars().take_while(|c| *c == '#').count();
+        if (1..=6).contains(&heading_marks) && trimmed[heading_marks..].starts_with(' ') {
+            let title = trimmed[heading_marks..].trim();
+            let size = match heading_marks {
+                1 => 16.5,
+                2 => 14.8,
+                3 => 13.6,
+                _ => 12.8,
+            };
+            let color = if heading_marks <= 2 { TEXT } else { ACCENT_LIGHT };
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(title).size(size).strong().color(color)).wrap());
+            ui.add_space(1.0);
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('>') {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("▎").size(12.5).strong().color(ACCENT_LIGHT));
+                markdown_inline(ui, rest.trim(), 12.3, TEXT_SOFT);
+            });
+            i += 1;
+            continue;
+        }
+        let indent = raw.chars().take_while(|c| c.is_whitespace()).count();
+        let level = (indent / 2).min(5);
+        let bullet = ["- ", "* ", "• "].iter().find_map(|prefix| trimmed.strip_prefix(prefix));
+        if let Some(rest) = bullet {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(level as f32 * 12.0);
+                ui.label(RichText::new("•").size(12.5).strong().color(ACCENT_LIGHT));
+                markdown_inline(ui, rest.trim(), 12.5, TEXT_SOFT);
+            });
+        } else if markdown_is_ordered_item(trimmed) {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(level as f32 * 12.0);
+                markdown_inline(ui, trimmed, 12.5, TEXT_SOFT);
+            });
+        } else {
+            markdown_inline(ui, trimmed, 12.5, TEXT_SOFT);
+        }
+        i += 1;
     }
 }
 

@@ -414,7 +414,13 @@ class Agent:
 
     def _practical_record(self, question_id: str | None = None) -> dict[str, Any] | None:
         if question_id:
-            return self.questions.get(question_id)
+            record = self.questions.get(question_id)
+            if record is not None:
+                return record if record.get("kind") == "mysql_practical" else None
+            # The UI may still hold an old hash id after a repeated collect
+            # merged the same question under its original id.  Guide / AI
+            # actions for that id should use the most recently stored
+            # practical question rather than claiming nothing was collected.
         return next((it for it in self.questions.items if it.get("kind") == "mysql_practical"), None)
 
     def wlks_status(self) -> dict[str, Any]:
@@ -493,7 +499,9 @@ class Agent:
             "请严格输出如下 JSON（字段名必须一致）：\n"
             '{"markdown":"给学生看的完整 Markdown 分步解析","steps":[{"no":1,"title":"...","sql":["..."],"file":null,"content":null}]}\n\n'
             "要求：\n"
-            "1. markdown 是给学生看的完整 Markdown 分步解析，按题号逐步说明并给出 SQL，不要省略任何一题。\n"
+            "1. markdown 是给学生看的简洁、排版清晰的 Markdown 解析。每题用 `## 第 N 题 · 简短标题` 分节，"
+            "下面用短段落或列表讲关键点，SQL 单独放进 ```sql 代码块；每题只保留必要的最终答案和关键说明，"
+            "不要整段复述题干、不要寒暄、不要写多余推理或备选方案。必须覆盖每个题号，但控制篇幅、优先快速给结果。\n"
             "2. steps 必须覆盖题目的每一个编号，按题号顺序给出真正要执行的最终结果，不能只写 txt 而遗漏数据库操作。\n"
             "3. sql 是必须实际在当前练习数据库执行的最终 SQL 字符串数组。凡是创建/修改表、视图、触发器、存储过程，"
             "或新增/修改/删除数据的题目，都必须把对应 SQL 放进 sql；执行后要真实保存在 MySQL 数据库里。\n"

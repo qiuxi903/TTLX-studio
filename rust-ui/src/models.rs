@@ -318,6 +318,8 @@ pub struct FlatQuestion {
     #[serde(default)]
     pub stem: String,
     #[serde(default)]
+    pub intro: String,
+    #[serde(default)]
     pub options: Vec<String>,
     #[serde(default)]
     pub answer: String,

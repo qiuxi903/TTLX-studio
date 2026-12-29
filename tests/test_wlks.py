@@ -80,6 +80,9 @@ def test_parse_ttlx_mysql_question_text():
     assert q["mysql"]["host"] == "localhost" and q["mysql"]["user"] == "root"
     assert q["sources"] == ["TTLX · 学生端"] and q["source_ids"] == ["TTLX"]
     assert q["client"] == "ttlx" and q["id"].startswith("wlks-mysql-")
+    assert q["intro"].startswith("<<答题说明>>") and "MySQL连接地址为localhost" in q["intro"]
+    assert "db_class" in q["intro"] and "1. 创建一个日志表" not in q["intro"]
+    assert len(q["intro"].splitlines()) < len(q["stem"].splitlines())
     assert build_guide(q) is None  # no db_bus worked guide for a TTLX exam database
     unquoted = TTLX_TITLE.replace("文件夹为“", "文件夹：").replace("”。", "\r\n")
     assert parse_question(unquoted + TTLX_QUESTION, client="ttlx")["answer_folder"] == q["answer_folder"]
@@ -106,6 +109,10 @@ def test_read_ttlx_page_extracts_title_and_question_via_uia(monkeypatch):
     monkeypatch.setattr(wm, "_u", SimpleNamespace(IsWindowVisible=lambda hwnd: True))
     monkeypatch.setattr(wm, "_window_title", lambda hwnd: "StartExam")
     monkeypatch.setattr(
+        TTLXClient, "_native_snapshot",
+        lambda self, hwnd: ({"x": 0, "y": 0, "w": 1920, "h": 1040}, []),
+    )
+    monkeypatch.setattr(
         TTLXClient, "_collect_nodes",
         lambda self, hwnd: ({"x": 0, "y": 0, "w": 1920, "h": 1040}, nodes),
     )
@@ -117,6 +124,38 @@ def test_read_ttlx_page_extracts_title_and_question_via_uia(monkeypatch):
     assert wm.parse_question(raw["text"], client="ttlx")["database"] == "db_class"
     assert "db_stale" not in raw["text"]
     assert raw["window_title"] == "StartExam"
+
+
+def test_read_ttlx_native_fast_path_returns_active_pair_without_uia(monkeypatch):
+    from types import SimpleNamespace
+
+    from ttlx_agent import wlks as wm
+    from ttlx_agent.automation import TTLXClient
+
+    stale_title = "<<答题说明>>\n当前试题文件夹为“C:\\TTLX\\TTLXExercise\\stale\\MYSQLDB\\1”。"
+    stale_question = TTLX_QUESTION.replace("db_class", "db_stale") + "\n（旧面板）" * 60
+    native_nodes = [
+        {"control_type": 50004, "name": TTLX_QUESTION},
+        {"control_type": 50004, "name": TTLX_TITLE},
+        {"control_type": 50004, "name": stale_question},
+        {"control_type": 50004, "name": stale_title},
+    ]
+    monkeypatch.setattr(wm, "_pid_top_windows", lambda pid: [4321])
+    monkeypatch.setattr(wm, "_u", SimpleNamespace(IsWindowVisible=lambda hwnd: True))
+    monkeypatch.setattr(wm, "_window_title", lambda hwnd: "StartExam")
+    monkeypatch.setattr(
+        TTLXClient, "_native_snapshot",
+        lambda self, hwnd: ({"x": 0, "y": 0, "w": 1920, "h": 1040}, native_nodes),
+    )
+
+    def uia_must_not_be_used(self, hwnd):
+        raise AssertionError("active native MySQL pair should avoid the full UIA walk")
+
+    monkeypatch.setattr(TTLXClient, "_collect_nodes", uia_must_not_be_used)
+    raw = wm._read_ttlx_current_text({"pid": 99, "name": "TTStuentExam.exe"})
+    assert raw["control_id"] == "native:txtQuestion+txtTitle"
+    assert raw["text"] == TTLX_TITLE.replace("\r\n", "\n").strip() + "\n" + TTLX_QUESTION.strip()
+    assert wm.parse_question(raw["text"], client="ttlx")["database"] == "db_class"
 
 
 def test_read_current_text_uses_ttlx_and_falls_back_to_wlks_on_choice_page(monkeypatch):
@@ -170,6 +209,47 @@ def test_read_and_collect_registers_ttlx_source_and_folder(tmp_path, monkeypatch
     saved = store.get(q["id"])
     assert saved and saved["answer_folder"].endswith("\\MYSQLDB\\1") and saved["database"] == "db_class"
     assert saved["mysql"]["ports"] == [3306]
+
+
+def test_repeated_collect_returns_the_stored_merged_id(tmp_path, monkeypatch):
+    from ttlx_agent import wlks as wm
+
+    current = {"text": TTLX_TITLE + TTLX_QUESTION}
+    monkeypatch.setattr(
+        wm, "read_current_text",
+        lambda config=None: {"client": "ttlx", "process": "TTStuentExam.exe", "text": current["text"]},
+    )
+    store = QuestionStore(tmp_path / "questions.json")
+    first = wm.read_and_collect(store)
+    # A new session/day changes the answer-folder GUID and therefore the raw
+    # text hash, while database + task content still identify the same
+    # practical question.  The merge keeps the original id; read_and_collect
+    # must return that stored id (not the fresh hash) for UI guide/AI calls.
+    current["text"] = TTLX_TITLE.replace("QQ0000-0001", "QQ9999-9999") + TTLX_QUESTION
+    fresh_hash = wm.parse_question(current["text"], client="ttlx")["id"]
+    second = wm.read_and_collect(store)
+    assert fresh_hash != first["id"]
+    assert second["id"] == first["id"]
+    assert store.get(second["id"]) is not None
+    assert store.get(fresh_hash) is None
+    assert len([q for q in store.items if q.get("kind") == "mysql_practical"]) == 1
+    assert second["answer_folder"].endswith("QQ9999-9999\\MYSQLDB\\1")
+    assert second.get("intro")
+
+
+def test_agent_practical_lookup_recovers_stale_id_after_merge(tmp_path, monkeypatch):
+    from ttlx_agent.agent import Agent
+    from ttlx_agent.config import Config
+
+    monkeypatch.setenv("TTLX_HOME", str(tmp_path))
+    monkeypatch.setenv("TTLX_LEGACY_DIR", str(tmp_path / "_no_legacy"))
+    agent = Agent(config=Config(tmp_path / "config.json"))
+    record = parse_question(TTLX_TITLE + TTLX_QUESTION, client="ttlx")
+    agent.questions.upsert(record)
+    # Simulates a UI request already in-flight with a fresh hash id that lost
+    # the merge race; guide / AI must use the most recent practical record.
+    assert agent._practical_record("wlks-mysql-not-the-stored-id")["id"] == record["id"]
+    assert agent._practical_record(record["id"])["id"] == record["id"]
 
 
 def test_parse_wlks_question_text():

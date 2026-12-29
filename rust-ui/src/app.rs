@@ -10,7 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const APP_TITLE: &str = "TTLX Studio · 智能练习助手";
-const APP_VERSION: &str = "1.2.0";
+const APP_VERSION: &str = "1.2.1";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -170,6 +170,8 @@ pub struct TtlxApp {
     wlks_sql_ok: bool,
     wlks_sql_running: bool,
     wlks_ai_running: bool,
+    wlks_ai_started: Option<Instant>,
+    wlks_ai_latency_ms: Option<u64>,
     wlks_ai_markdown: String,
     wlks_ai_model: String,
     wlks_ai_plan_steps: usize,
@@ -291,6 +293,8 @@ impl TtlxApp {
             wlks_sql_ok: true,
             wlks_sql_running: false,
             wlks_ai_running: false,
+            wlks_ai_started: None,
+            wlks_ai_latency_ms: None,
             wlks_ai_markdown: String::new(),
             wlks_ai_model: String::new(),
             wlks_ai_plan_steps: 0,
@@ -547,6 +551,8 @@ impl TtlxApp {
             }
             Some(Pending::WlksAi) => {
                 self.wlks_ai_running = false;
+                self.wlks_ai_started = None;
+                self.wlks_ai_latency_ms = None;
                 self.wlks_ai_apply_ready = false;
                 self.wlks_ai_apply_confirm = false;
                 self.wlks_ai_plan_steps = 0;
@@ -764,6 +770,8 @@ impl TtlxApp {
             }
             Pending::WlksAi => {
                 self.wlks_ai_running = false;
+                self.wlks_ai_started = None;
+                self.wlks_ai_latency_ms = data["latency_ms"].as_u64();
                 self.wlks_ai_apply_ready = data["apply_ready"].as_bool().unwrap_or(false);
                 self.wlks_ai_plan_steps = data["plan_steps"].as_u64().unwrap_or(0) as usize;
                 self.wlks_ai_apply_confirm = false;
@@ -1353,6 +1361,7 @@ impl TtlxApp {
         self.wlks_apply_confirm = false;
         self.wlks_ai_markdown.clear();
         self.wlks_ai_model.clear();
+        self.wlks_ai_latency_ms = None;
         self.wlks_ai_apply_ready = false;
         self.wlks_ai_apply_confirm = false;
         self.wlks_ai_apply_result = None;
@@ -1371,6 +1380,7 @@ impl TtlxApp {
         self.wlks_apply_confirm = false;
         self.wlks_ai_markdown.clear();
         self.wlks_ai_model.clear();
+        self.wlks_ai_latency_ms = None;
         self.wlks_ai_apply_ready = false;
         self.wlks_ai_apply_confirm = false;
         self.wlks_ai_apply_result = None;
@@ -1441,6 +1451,8 @@ impl TtlxApp {
             return;
         }
         self.wlks_ai_running = true;
+        self.wlks_ai_started = Some(Instant::now());
+        self.wlks_ai_latency_ms = None;
         self.wlks_error.clear();
         self.wlks_ai_apply_ready = false;
         self.wlks_ai_apply_confirm = false;
