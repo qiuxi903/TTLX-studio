@@ -6,8 +6,8 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ## 当前版本
 
-- **v1.3.0** · MySQL AI 解答自动保存到题库，下次可离线直接套用；题库页显示已保存的 MySQL 答案；保留题干拆分、AI Markdown 排版、快速读题与内置 Python 3.12.10
-- 发行说明：[docs/release-notes-v1.3.0.md](docs/release-notes-v1.3.0.md)
+- **v1.3.1** · 修复 MySQL 计数查询被 TTLX 关键词判分误判（`COUNT(*)`）；已保存的 db_bus 缓存答案已纠正；保留离线套用题库答案、题干整理、AI Markdown 排版与内置 Python 3.12.10
+- 发行说明：[docs/release-notes-v1.3.1.md](docs/release-notes-v1.3.1.md)
 - 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
 
 ### 从空白数据开始
@@ -172,6 +172,7 @@ ttlx-studio/
 ├─ bin/ttlx-studio.exe          发行包中的已编译 Rust 前端
 ├─ data/                       运行时数据（空白；除 README 外被忽略）
 ├─ runs/                       运行产物（自动创建并被忽略）
+├─ docs/release-notes-v1.3.1.md
 ├─ docs/release-notes-v1.3.0.md
 ├─ docs/release-notes-v1.2.2.md
 ├─ docs/release-notes-v1.2.1.md

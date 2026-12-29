@@ -758,6 +758,7 @@ def test_wlks_ai_prompt_includes_templates_and_rejects_missing_tasks(tmp_path, m
     assert "### 触发器.txt" in prompt and "【    】" in prompt
     assert "必须实际在当前练习数据库执行" in prompt and "只填本地 txt 不算完成" in prompt
     assert "ON UPDATE CURRENT_TIMESTAMP" in prompt and "平台标准答案" in prompt
+    assert "COUNT(*)" in prompt and "不要用 COUNT(字段)" in prompt
     assert result["apply_ready"] is False
     assert "缺少第" in result["plan_error"] and "2" in result["plan_error"] and "9" in result["plan_error"]
 

@@ -2,6 +2,20 @@
 
 本项目遵循语义化版本。
 
+## [1.3.1] - 2026-12-29
+
+### 修复
+
+- **MySQL 计数题被 TTLX 关键词判分扣分**：真实成绩为 97.3/100，db_education 全满分；唯一失分是 db_bus 第 6 题 `cx3.txt`。题库缓存的答案用了语义等价的 `COUNT(a.aid)`，但 TTLX/WLKS 自动判分明确要求字面关键词 `COUNT(*)`，因此第 27 项关键词与第 29 项执行校验失败，扣 2.7 分。AI 提示词新增判分兼容规则：统计行数/次数/数量必须写 `COUNT(*)`，不要用 `COUNT(字段)` 或 `COUNT(1)`；同时保留题面/模板已有函数、表名、列名、别名。
+- **题库中已保存的错误 db_bus 答案已修复**：测试实例 `wlks-mysql-ce93c85209dd` 的 `mysql_answer.steps`（cx3.txt）及 Markdown 改为语义正确且含 `COUNT(*)` 的写法：按司机用 `LEFT JOIN (SELECT did, COUNT(*) AS cnt FROM t_attendance GROUP BY did)`，外层 `COALESCE(a.cnt, 0)`；无发车记录的司机仍显示 0，不再用语义正确但判分不认的 `COUNT(a.aid)`。修改前备份为 `data\questions.json.bak-20261229-2116-db_bus-wrong-answer`。
+
+### 验证
+
+- 读取 K_CLIENT 成绩页只读结果：总得分 97.3/100；MySQL 第1题 db_education 50/50，第2题 db_bus 47.3/50；db_bus 51 个检查只错第 27、29 项，均指向 cx3.txt 的 `COUNT(*)` 关键词。
+- Python 测试新增断言 AI 提示词含 COUNT(*) 规则；全量通过（见对话记录）。
+
+[1.3.1]: https://github.com/qiuxi903/TTLX-studio/releases/tag/v1.3.1
+
 ## [1.3.0] - 2026-12-29
 
 ### 新增
