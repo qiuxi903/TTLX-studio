@@ -239,6 +239,7 @@ def test_wlks_ai_analysis_uses_large_token_budget_and_long_timeout(tmp_path, mon
     cfg.data["ai"]["timeout"] = 60.0
     agent = Agent(config=cfg)
     record = parse_question(SAMPLE)
+    record["tasks"] = record["tasks"][:1]  # one executable plan step in this budget-focused test
     agent.questions.upsert(record)
 
     calls = {}
@@ -360,6 +361,7 @@ def test_agent_caches_ai_plan_and_applies_it_after_confirmation(tmp_path, monkey
     cfg.data["ai"]["api_key"] = "test-key"
     agent = Agent(config=cfg)
     record = parse_question(SAMPLE)
+    record["tasks"] = record["tasks"][:2]  # this test returns steps 1 and 2
     record["answer_folder"] = str(folder)
     agent.questions.upsert(record)
     monkeypatch.setattr(agent_module.wlks_module, "get_schema_text", lambda config, rec: "")
@@ -389,6 +391,185 @@ def test_agent_caches_ai_plan_and_applies_it_after_confirmation(tmp_path, monkey
     out = agent.wlks_ai_apply(record["id"], confirm=True)
     assert out["ok"] and executed == ["UPDATE t SET v=1"]
     assert (folder / "tj11.txt").read_text(encoding="utf-8") == "SELECT 11;\n"
+
+
+def test_normalize_ai_plan_promotes_sql_files_and_replaces_divergent_sql():
+    from ttlx_agent.wlks import normalize_ai_plan
+
+    trigger = (
+        "CREATE TRIGGER trg_demo AFTER INSERT ON t_demo FOR EACH ROW\n"
+        "BEGIN\n  INSERT INTO t_audit (id) VALUES (NEW.id);\nEND;"
+    )
+    procedure = (
+        "CREATE PROCEDURE proc_demo(IN x INT)\nBEGIN\n  SELECT x;\nEND;"
+    )
+    plan = normalize_ai_plan(json.dumps({
+        "markdown": "解析",
+        "steps": [
+            {"no": 8, "title": "补全触发器", "sql": [], "file": "触发器.txt", "content": trigger},
+            {"no": 9, "title": "补全存储过程",
+             "sql": ["CREATE PROCEDURE proc_demo(IN x INT) BEGIN SELECT 123; END"],
+             "file": "存储过程.txt", "content": procedure},
+        ],
+    }, ensure_ascii=False))
+    by_no = {s["no"]: s for s in plan["steps"]}
+    # A txt-only AI step is no longer allowed to skip the database object.
+    assert by_no[8]["sql"] == [trigger] and by_no[8]["sql_from_file"] is True
+    assert by_no[8]["kind"] == "sql_file"
+    # The completed template is authoritative over a divergent AI SQL version.
+    assert by_no[9]["sql"] == [procedure] and by_no[9]["sql_from_file"] is True
+    assert len(by_no[9]["sql"]) == 1
+
+
+def test_normalize_ai_plan_rejects_placeholders_or_file_only_non_sql():
+    from ttlx_agent.wlks import normalize_ai_plan
+
+    incomplete = {
+        "markdown": "解析",
+        "steps": [{
+            "no": 8, "title": "触发器", "sql": [],
+            "file": "触发器.txt",
+            "content": "CREATE TRIGGER trg_demo AFTER INSERT ON t_demo FOR EACH ROW BEGIN SELECT 【    】; END;",
+        }],
+    }
+    with pytest.raises(WlksError, match="未填写"):
+        normalize_ai_plan(json.dumps(incomplete, ensure_ascii=False))
+    file_only = {
+        "markdown": "解析",
+        "steps": [{"no": 8, "title": "只写文件", "sql": [], "file": "触发器.txt", "content": "just text, not sql"}],
+    }
+    with pytest.raises(WlksError, match="不会只写本地文件"):
+        normalize_ai_plan(json.dumps(file_only, ensure_ascii=False))
+
+
+def test_answer_file_templates_reads_top_level_small_answer_files(tmp_path):
+    from ttlx_agent.wlks import answer_file_templates
+
+    folder = tmp_path / "answer"
+    folder.mkdir()
+    (folder / "触发器.txt").write_text("CREATE TRIGGER x BEGIN SELECT 【    】; END;\n", encoding="utf-8")
+    (folder / "tj11.sql").write_text("SELECT 1;\n", encoding="utf-8")
+    (folder / "触发器.txt.bak-20261229-000000").write_text("old", encoding="utf-8")
+    (folder / "too-big.txt").write_text("x" * (70 * 1024), encoding="utf-8")
+    data = folder / "MYSQLDB"
+    data.mkdir()
+    (data / "internal.txt").write_text("must not enter the prompt", encoding="utf-8")
+    items = answer_file_templates({"answer_folder": str(folder)})
+    assert [item["name"] for item in items] == ["tj11.sql", "触发器.txt"]
+    assert "【    】" in items[1]["content"] and "internal" not in str(items)
+
+
+def test_apply_ai_plan_from_trigger_file_executes_sql_and_verifies_database_object(tmp_path, monkeypatch):
+    from ttlx_agent import wlks as wm
+    from ttlx_agent.questions import QuestionStore
+
+    folder = tmp_path / "answer"
+    folder.mkdir()
+    record = parse_question(TTLX_TITLE + TTLX_QUESTION, client="ttlx")
+    record["answer_folder"] = str(folder)
+    store = QuestionStore(tmp_path / "questions.json")
+    store.upsert(record)
+    trigger = (
+        "CREATE TRIGGER trg_demo AFTER INSERT ON t_demo FOR EACH ROW\n"
+        "BEGIN\n  INSERT INTO t_audit (id) VALUES (NEW.id);\nEND;"
+    )
+    plan = wm.normalize_ai_plan(json.dumps({
+        "markdown": "解析",
+        "steps": [{
+            "no": 8, "title": "补全触发器", "sql": [],
+            "file": "触发器.txt", "content": trigger,
+        }],
+    }, ensure_ascii=False))
+    executed: list[str] = []
+    state: set[tuple[str, str]] = set()
+
+    class Cursor:
+        def __init__(self):
+            self.last = None
+            self.rowcount = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, args=None):
+            s = str(sql).strip()
+            self.last = None
+            self.rowcount = 0
+            if s == "SELECT DATABASE()":
+                self.last = ("db_class",)
+            elif "information_schema.TABLES" in s:
+                self.last = None
+            elif "information_schema.TRIGGERS" in s:
+                if args and ("trigger", str(args[1])) in state:
+                    self.last = ("AFTER", "INSERT", "t_demo")
+            elif "information_schema.ROUTINES" in s:
+                self.last = None
+            else:
+                executed.append(s)
+                created = wm._created_object(s)
+                if created is not None:
+                    state.add((created[0], created[2]))
+                self.rowcount = 1 if s.upper().startswith("INSERT") else 0
+
+        def fetchone(self):
+            return self.last
+
+    conn = type("Conn", (), {
+        "cursor": lambda self: Cursor(),
+        "close": lambda self: setattr(self, "closed", True),
+    })()
+    monkeypatch.setattr(wm, "_connect", lambda config, rec: (conn, 3306))
+    res = wm.apply_ai_plan(store, {}, record["id"], plan["steps"], confirm=True)
+    assert res["ok"] is True, res
+    assert executed == [trigger]
+    assert res["results"][0]["sql_from_file"] is True
+    assert res["results"][0]["sql_executed"] == 1
+    assert res["verification"]["ok"] is True
+    assert res["verification"]["db_objects"] == [{
+        "step": 8, "kind": "trigger", "name": "trg_demo",
+        "schema": "", "exists": True, "detail": "db_class.trg_demo · AFTER INSERT ON t_demo",
+    }]
+    assert any("TRIGGER trg_demo 已保存" in c["name"] and c["ok"] for c in res["verification"]["checks"])
+    assert (folder / "触发器.txt").read_text(encoding="utf-8") == trigger
+    assert conn.closed is True
+
+
+def test_wlks_ai_prompt_includes_templates_and_rejects_missing_tasks(tmp_path, monkeypatch):
+    from ttlx_agent.agent import Agent
+    from ttlx_agent import agent as agent_module
+    from ttlx_agent.config import Config
+
+    monkeypatch.setenv("TTLX_HOME", str(tmp_path))
+    monkeypatch.setenv("TTLX_LEGACY_DIR", str(tmp_path / "_no_legacy"))
+    folder = tmp_path / "answer"
+    folder.mkdir()
+    template_text = "CREATE TRIGGER trg_demo AFTER INSERT ON t_demo FOR EACH ROW BEGIN SELECT 【    】; END;"
+    (folder / "触发器.txt").write_text(template_text, encoding="utf-8")
+    cfg = Config(tmp_path / "config.json")
+    cfg.data["ai"]["api_key"] = "test-key"
+    agent = Agent(config=cfg)
+    record = parse_question(TTLX_TITLE + TTLX_QUESTION, client="ttlx")
+    record["answer_folder"] = str(folder)
+    agent.questions.upsert(record)
+    captured = {}
+
+    def fake_chat(messages, settings, *, max_tokens=900):
+        captured["messages"] = messages
+        return json.dumps({"markdown": "partial", "steps": [
+            {"no": 1, "title": "只做一题", "sql": ["UPDATE t SET x=1"], "file": None, "content": None},
+        ]}, ensure_ascii=False), {"model": "mock", "latency_ms": 1, "truncated": False}
+
+    monkeypatch.setattr(agent_module.ai_module, "chat_completion", fake_chat)
+    monkeypatch.setattr(agent_module.wlks_module, "get_schema_text", lambda config, rec: "")
+    result = agent.wlks_ai_analyze(record["id"])
+    prompt = captured["messages"][1]["content"]
+    assert "### 触发器.txt" in prompt and "【    】" in prompt
+    assert "必须实际在当前练习数据库执行" in prompt and "只填本地 txt 不算完成" in prompt
+    assert result["apply_ready"] is False
+    assert "缺少第" in result["plan_error"] and "2" in result["plan_error"] and "9" in result["plan_error"]
 
 
 def _mysql_config(database: str) -> dict:

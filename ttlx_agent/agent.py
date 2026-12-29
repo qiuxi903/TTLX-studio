@@ -482,6 +482,11 @@ class Agent:
             "你是一位耐心、严谨的 MySQL 实训老师，擅长把实操题拆成可执行步骤并讲清原理。"
             "你只输出一个合法 JSON 对象，不输出 Markdown 代码围栏，不输出 JSON 以外的任何文字。"
         )
+        templates = wlks_module.answer_file_templates(record)
+        template_block = ""
+        if templates:
+            sections = "\n\n".join(f"### {item['name']}\n{item['content']}" for item in templates)
+            template_block = "\n\n【试题文件夹现有答案文件（原文）】\n" + sections
         user = (
             "下面是一道 MySQL 实操练习题，以及当前练习数据库的结构。请给出完整的逐步参考解答，"
             "并同时给出可以被程序一键执行的最终操作清单。\n\n"
@@ -489,14 +494,21 @@ class Agent:
             '{"markdown":"给学生看的完整 Markdown 分步解析","steps":[{"no":1,"title":"...","sql":["..."],"file":null,"content":null}]}\n\n'
             "要求：\n"
             "1. markdown 是给学生看的完整 Markdown 分步解析，按题号逐步说明并给出 SQL，不要省略任何一题。\n"
-            "2. steps 按题号顺序给出每道题真正要执行的最终操作。\n"
-            "3. sql 是需要在当前练习数据库执行的最终 SQL 语句字符串数组；不要放连接命令、USE、SHOW、DESC、"
-            "SELECT 验证查询或解释。SQL 必须可单独执行，TRIGGER/存储过程写成一个完整 CREATE 语句，不要使用 DELIMITER。\n"
-            "4. 如果题目要求把查询语句保存到文件，file 只填文件名（例如 tj11.txt），content 填要写入文件的完整内容；"
-            "不要包含文件夹路径。\n"
-            "5. 同一道题如果既需要执行 SQL 又需要写文件，可以同时给 sql、file、content；不需要写的字段为 null 或 []。\n"
-            "6. 只输出合法 JSON，字符串内换行用 \\n 转义，不要输出多余文字。\n\n"
-            f"【题目】\n{record.get('stem') or ''}\n\n【当前数据库结构】\n{schema}\n"
+            "2. steps 必须覆盖题目的每一个编号，按题号顺序给出真正要执行的最终结果，不能只写 txt 而遗漏数据库操作。\n"
+            "3. sql 是必须实际在当前练习数据库执行的最终 SQL 字符串数组。凡是创建/修改表、视图、触发器、存储过程，"
+            "或新增/修改/删除数据的题目，都必须把对应 SQL 放进 sql；执行后要真实保存在 MySQL 数据库里。\n"
+            "4. 补全“触发器.txt / 存储过程.txt”等模板时，既要给 file 和完整 content，也必须同时给 sql："
+            "sql 里必须包含与补全后文件一致的完整 CREATE TRIGGER / CREATE PROCEDURE 语句，并在数据库中创建该对象；"
+            "只填本地 txt 不算完成。只要求保存查询语句的 .sql 文件（纯 SELECT）可以 file+content、sql 留空。\n"
+            "5. file 只填单个文件名，content 填完整文件内容，不要包含文件夹路径。若给了现有答案文件模板，"
+            "必须保留标记以外全部原始代码、注释、空行和缩进，只把【】空位替换成缺少的关键字/变量，并删除【】标记；"
+            "禁止重写或增删模板其它代码。最终答案里不能残留【】占位符。\n"
+            "6. sql 语句不要放连接命令、USE、SHOW、DESC、SELECT 验证查询或解释。SQL 必须可单独执行，"
+            "TRIGGER/存储过程写成一个完整 CREATE 语句，不要使用 DELIMITER。同一题既改数据库又写文件时 fields 都要给；"
+            "不需要的字段为 null 或 []。\n"
+            "7. 只输出合法 JSON，字符串内换行用 \\n 转义，不要输出多余文字。\n\n"
+            f"【题目】\n{record.get('stem') or ''}\n\n【当前数据库结构】\n{schema}"
+            f"{template_block}\n"
         )
         analysis_settings = dict(self.config.ai)
         try:
@@ -518,6 +530,13 @@ class Agent:
             if truncated:
                 raise wlks_module.WlksError("AI 输出达到上限，可执行方案不完整")
             parsed = wlks_module.normalize_ai_plan(content)
+            expected = [int(t["no"]) for t in (record.get("tasks") or []) if "no" in t]
+            have = {int(s.get("no") or 0) for s in parsed.get("steps") or []}
+            missing = [no for no in expected if no not in have]
+            if missing:
+                raise wlks_module.WlksError(
+                    "AI 方案缺少第 " + "、".join(str(n) for n in missing) + " 题的可执行步骤，拒绝一键写入"
+                )
         except wlks_module.WlksError as exc:
             parsed = None
             plan_error = str(exc)

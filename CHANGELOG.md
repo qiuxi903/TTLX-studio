@@ -2,6 +2,24 @@
 
 本项目遵循语义化版本。
 
+## [1.1.1] - 2026-12-29
+
+### 修复
+
+- **MySQL 一键写入不再可能只写本地 txt**：若 AI 给补全后的 `触发器.txt` / `存储过程.txt` 等答案文件的内容是可执行的数据库 DDL/DML（如 `CREATE TRIGGER`、`CREATE PROCEDURE`），即使 `steps.sql` 为空，程序也会自动把这份完整文件合并进实际执行的 SQL，并把模板定义作为数据库对象定义；仅纯 SELECT 的查询文件允许 `sql=[]`。只有文件、没有数据库 SQL 的非查询内容会被拒绝。
+- **数据库写入更严格**：`apply_ai_plan` 仍会在确认后执行 SQL、写答案文件；SQL 来自文件的步骤会标记 `sql_from_file`。执行成功后不再只凭“cur.execute 没报错”，而是查询 `information_schema` 校验新建的 TABLE / VIEW / TRIGGER / PROCEDURE / FUNCTION / EVENT 确实存在于数据库，核对失败时 `ok=false`。结果/校验记录新增实际执行条数、影响行数及 `db_objects`。
+- **AI 方案完整性**：必须覆盖题目的每一个编号；缺题或只返回不完整步骤时不再给出可一键写入的方案。拒绝仍含 `【】` 空位的 SQL / 模板，避免把未完成的 txt 或 SQL 写入。
+- **给 AI 看原始答案模板**：请求 AI 解析前读取试题文件夹顶层的 `.txt` / `.sql` 答案文件（排除 `.bak-*`、大文件和 MySQL 数据目录）放入提示词，要求只替换 `【】` 空位、保留标记外全部原始代码；明确要求改数据库的题目必须同时返回数据库 SQL，触发器和存储过程必须是 `file+content` **以及**完整可执行的 `CREATE ...`。
+
+### 验证
+
+- 对当前题目的 MySQL 数据目录做隔离副本查询：`db_ticket` 中已存在 `order_insert_audit` 表、`v_ticket` 视图、`trg_ticket_order_insert` 触发器、`proc_count_pay_status` 存储过程，数据行、视图与触发/过程定义均已写入；未在隔离副本启动过原始服务端口。
+- 在隔离副本调用触发器：手机号 5 位写入 `手机号格式异常`，11 位写入默认 `正常`；调用存储过程 `已支付` 返回 11 条 / 1994.00，与直接 SELECT 聚合一致。测试事务已 rollback。
+- 新增真实 MySQL 5.7 集成验证：仅以文件给出的触发器/存储过程经新逻辑自动执行后，在隔离临时数据库创建对象、UPDATE 行、INSERT 触发审计、CALL 过程输出均通过；对象校验返回 table/trigger/procedure 均存在。
+- Python 单元测试新增文件转数据库 SQL、分叉 SQL 以模板覆盖、占位符/非 SQL 文件拒绝、模板读取、对象存在校验、缺失题号拒绝及提示词模板校验；全量：**82 passed, 1 skipped**（Python 3.12.3，2026-12-29）。
+
+[1.1.1]: https://github.com/qiuxi903/TTLX-studio/releases/tag/v1.1.1
+
 ## [1.1.0] - 2026-12-29
 
 ### 新增

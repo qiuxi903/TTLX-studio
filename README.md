@@ -6,8 +6,8 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ## 当前版本
 
-- **v1.1.0** · MySQL 实操新增 TTLX 学生端做题页适配，继续兼容 WLKS
-- 发行说明：[docs/release-notes-v1.1.0.md](docs/release-notes-v1.1.0.md)
+- **v1.1.1** · MySQL 实操适配 TTLX，并确保触发器 / 存储过程 / 数据真正执行保存到数据库
+- 发行说明：[docs/release-notes-v1.1.1.md](docs/release-notes-v1.1.1.md)
 - 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
 
 ### 从空白数据开始
@@ -31,7 +31,7 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 | 安全阀 | 有未解题时一键流程停在作答前；归位失败中止；Edge 保护期间拒绝操作被暂停的客户端 |
 | Edge 练习保护 | 暂停 `TTStuentExam` 练习进程，防止它关闭 Edge；关闭 Edge 或手动结束后恢复进程 |
 | TTLX 配置编解码 | 纯 Python 处理 Base64 → gzip → .NET `BinaryFormatter(List<string>)`；自动备份、回读校验，未修改时字节级一致 |
-| MySQL 实操 · WLKS / TTLX | 只读读取 WLKS（`K_CLIENT.EXE`）或 TTLX 学生端（`TTStuentExam`）的 MySQL 做题页；解析试题文件夹 / 数据库 / 端口 / 任务；兼容 db_bus 九步参考解答；可确认后一键写入 AI 方案；SQL 练习台 |
+| MySQL 实操 · WLKS / TTLX | 只读读取 WLKS（`K_CLIENT.EXE`）或 TTLX 学生端（`TTStuentExam`）的 MySQL 做题页；解析试题文件夹 / 数据库 / 端口 / 任务；兼容 db_bus 九步参考解答；确认后一键写入 AI 方案：SQL 与答案文件都写，补全的触发器 / 存储过程文件自动执行到数据库并按 `information_schema` 回读校验对象；SQL 练习台 |
 
 ## 下载与运行
 
@@ -164,6 +164,7 @@ ttlx-studio/
 ├─ bin/ttlx-studio.exe          发行包中的已编译 Rust 前端
 ├─ data/                       运行时数据（空白；除 README 外被忽略）
 ├─ runs/                       运行产物（自动创建并被忽略）
+├─ docs/release-notes-v1.1.1.md
 ├─ docs/release-notes-v1.1.0.md
 ├─ rust-ui/                    Rust 前端源码（egui / eframe）
 │  ├─ src/app.rs                页面、事件处理与状态

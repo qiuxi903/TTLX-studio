@@ -631,6 +631,232 @@ def _strip_sql_fence(text: str) -> str:
     return t.strip()
 
 
+_SQL_WRITE_KEYWORDS = frozenset({
+    "ALTER", "CALL", "CREATE", "DELETE", "DROP", "GRANT", "INSERT", "LOAD",
+    "RENAME", "REPLACE", "REVOKE", "TRUNCATE", "UPDATE",
+})
+_SQL_READ_ONLY_KEYWORDS = frozenset({"SELECT", "SHOW", "DESC", "DESCRIBE", "EXPLAIN", "WITH"})
+_SQL_TEMPLATE_BLANK_RE = re.compile(r"【\s*[?？]?\s*】")
+_SQL_DDL_MODIFIER_RE = re.compile(
+    r"^(?:OR\s+REPLACE|ALGORITHM\s*=\s*\w+|"
+    r"DEFINER\s*=\s*(?:`[^`]*`|'[^']*'|[\w.$-]+)(?:\s*@\s*(?:`[^`]*`|'[^']*'|[\w.$-]+))?|"
+    r"SQL\s+SECURITY\s+\w+|AGGREGATE)\s*",
+    re.IGNORECASE,
+)
+_SQL_DDL_KINDS = (
+    "TABLE|VIEW|TRIGGER|PROCEDURE|FUNCTION|EVENT|DATABASE|SCHEMA|INDEX"
+)
+_VERIFIABLE_DB_OBJECTS = frozenset({"table", "view", "trigger", "procedure", "function", "event"})
+
+
+def _sql_after_comments(text: str) -> str:
+    """Return SQL without a BOM or leading SQL comments (for classification)."""
+    s = str(text or "").lstrip("\ufeff \t\r\n")
+    while True:
+        s = s.lstrip()
+        if s.startswith("--") or s.startswith("#"):
+            newline = s.find("\n")
+            s = "" if newline < 0 else s[newline + 1:]
+            continue
+        if s.startswith("/*"):
+            end = s.find("*/", 2)
+            s = "" if end < 0 else s[end + 2:]
+            continue
+        return s
+
+
+def _sql_main_keyword(text: str) -> str:
+    match = re.match(r"^([A-Za-z]+)", _sql_after_comments(text))
+    return match.group(1).upper() if match else ""
+
+
+def _sql_is_database_write(text: str) -> bool:
+    """True when executing the text can create/change persisted DB state."""
+    return _sql_main_keyword(text) in _SQL_WRITE_KEYWORDS
+
+
+def _unquote_db_identifier(value: str) -> str:
+    t = str(value or "").strip()
+    if len(t) >= 2 and t.startswith("`") and t.endswith("`"):
+        t = t[1:-1].replace("``", "`")
+    return t
+
+
+def _created_object(statement: str) -> tuple[str, str | None, str] | None:
+    """Extract the object created by CREATE TABLE/VIEW/TRIGGER/PROCEDURE/... .
+
+    Only the leading definition statement is classified.  This is used to
+    ensure a completed TRIGGER/PROCEDURE answer file is also executed in MySQL
+    and to verify the persisted object exists after execution.
+    """
+    text = _sql_after_comments(_strip_sql_fence(statement))
+    if not re.match(r"^CREATE\b", text, re.IGNORECASE):
+        return None
+    tail = text[len("CREATE"):].lstrip()
+    # CREATE OR REPLACE / ALGORITHM=... / DEFINER=... / SQL SECURITY ...
+    while True:
+        modifier = _SQL_DDL_MODIFIER_RE.match(tail)
+        if not modifier:
+            break
+        tail = tail[modifier.end():].lstrip()
+    head = re.match(
+        rf"^({_SQL_DDL_KINDS})\s+(?:IF\s+NOT\s+EXISTS\s+)?",
+        tail,
+        re.IGNORECASE,
+    )
+    if not head:
+        return None
+    kind = head.group(1).lower()
+    rest = tail[head.end():]
+    ident = re.match(
+        r"^(?:(`[^`]+`|[A-Za-z_][\w$]*)\s*\.\s*)?(`[^`]+`|[A-Za-z_][\w$]*)",
+        rest,
+    )
+    if not ident:
+        return None
+    if ident.group(1):
+        return kind, _unquote_db_identifier(ident.group(1)), _unquote_db_identifier(ident.group(2))
+    return kind, None, _unquote_db_identifier(ident.group(2))
+
+
+def _apply_file_database_sql(step: dict[str, Any]) -> dict[str, Any]:
+    """Make a completed SQL-bearing answer file authoritative for the DB.
+
+    TTLX trigger/stored-procedure tasks grade *both* the filled template file
+    and the object persisted in MySQL.  The AI has occasionally returned only
+    ``file`` + ``content`` for these tasks, which left the database unchanged.
+    Detect executable SQL in the file and merge that exact CREATE statement
+    into the step's ``sql`` list.  Pure read-only SELECT answer files stay
+    file-only because they do not persist anything.
+    """
+    file_name = step.get("file")
+    content = step.get("content")
+    if not file_name or not isinstance(content, str):
+        return step
+    if _SQL_TEMPLATE_BLANK_RE.search(content):
+        raise WlksError(f"第 {step.get('no')} 步的答案文件仍含未填写的【】标记，拒绝写入")
+    statement = _strip_sql_fence(content)
+    if not _sql_is_database_write(statement):
+        if not step.get("sql") and _sql_main_keyword(statement) not in _SQL_READ_ONLY_KEYWORDS:
+            raise WlksError(
+                f"第 {step.get('no')} 步只有答案文件 {file_name}，内容不是数据库可执行 SQL；"
+                "不会只写本地文件冒充完成，请在方案的 sql 中提供实际数据库操作"
+            )
+        return step
+    sql = [
+        _strip_sql_fence(item)
+        for item in (step.get("sql") or [])
+        if isinstance(item, str) and _strip_sql_fence(item)
+    ]
+    target = _created_object(statement)
+    if target is not None:
+        existing = next(
+            (i for i, item in enumerate(sql) if _created_object(item) == target),
+            None,
+        )
+        if existing is None:
+            sql.append(statement)
+        else:
+            # The scored template file and the persisted object must be the
+            # same definition, so never execute a divergent AI rewrite here.
+            sql[existing] = statement
+    elif statement not in sql:
+        sql.append(statement)
+    step["sql"] = sql
+    step["sql_from_file"] = True
+    step["kind"] = "sql_file"
+    return step
+
+
+def _created_object_exists(conn: Any, kind: str, schema: str | None, name: str) -> tuple[bool, str]:
+    """Query information_schema to prove the DDL object exists after apply."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT DATABASE()")
+        row = cur.fetchone()
+        current = str(row[0]) if row and row[0] else ""
+    target_schema = schema or current
+    if kind == "table":
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT TABLE_TYPE FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s",
+                (target_schema, name),
+            )
+            found = cur.fetchone()
+        ok = bool(found) and str(found[0]).upper() == "BASE TABLE"
+        return ok, f"{target_schema}.{name}"
+    if kind == "view":
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT TABLE_TYPE FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s",
+                (target_schema, name),
+            )
+            found = cur.fetchone()
+        ok = bool(found) and str(found[0]).upper() == "VIEW"
+        return ok, f"{target_schema}.{name}"
+    if kind == "trigger":
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT ACTION_TIMING, EVENT_MANIPULATION, EVENT_OBJECT_TABLE "
+                "FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=%s AND TRIGGER_NAME=%s",
+                (target_schema, name),
+            )
+            found = cur.fetchone()
+        detail = f"{target_schema}.{name}"
+        if found:
+            detail += f" · {found[0]} {found[1]} ON {found[2]}"
+        return bool(found), detail
+    if kind in {"procedure", "function"}:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT ROUTINE_TYPE FROM information_schema.ROUTINES "
+                "WHERE ROUTINE_SCHEMA=%s AND ROUTINE_NAME=%s AND ROUTINE_TYPE=%s",
+                (target_schema, name, kind.upper()),
+            )
+            found = cur.fetchone()
+        return bool(found), f"{target_schema}.{name}"
+    if kind == "event":
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT STATUS FROM information_schema.EVENTS "
+                "WHERE EVENT_SCHEMA=%s AND EVENT_NAME=%s",
+                (target_schema, name),
+            )
+            found = cur.fetchone()
+        return bool(found), f"{target_schema}.{name}" + (f" · {found[0]}" if found else "")
+    return False, f"不支持的数据库对象类型：{kind}"
+
+
+def answer_file_templates(record: dict[str, Any]) -> list[dict[str, str]]:
+    """Read small top-level answer files to give the AI the real templates.
+
+    TTLX trigger/procedure tasks forbid changing any code outside ``【  】``
+    blanks.  Without seeing the original file the AI used to rewrite the
+    whole program.  Exclude backups and MySQL's data directory; only small
+    .txt / .sql answer files directly inside the question folder are included.
+    """
+    folder = Path(record.get("answer_folder") or "")
+    if not folder.is_dir():
+        return []
+    out: list[dict[str, str]] = []
+    try:
+        entries = sorted(folder.iterdir(), key=lambda p: p.name.casefold())
+    except OSError:
+        return []
+    for path in entries:
+        try:
+            if not path.is_file() or path.suffix.casefold() not in {".txt", ".sql"}:
+                continue
+            if ".bak-" in path.name or path.stat().st_size > 64 * 1024:
+                continue
+            content = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            continue
+        out.append({"name": path.name, "content": content})
+    return out
+
+
 def normalize_ai_plan(content: str) -> dict[str, Any]:
     """Parse the structured JSON answer used by the MySQL AI helper.
 
@@ -686,13 +912,19 @@ def normalize_ai_plan(content: str) -> dict[str, Any]:
                 raise WlksError(f"第 {no} 步要求写文件 {candidate_name}，但 content 为空")
             file_name = candidate_name
             file_content = str(raw["content"])
+            if _SQL_TEMPLATE_BLANK_RE.search(file_content):
+                raise WlksError(f"第 {no} 步答案文件 {candidate_name} 仍含未填写的【】标记，拒绝写入")
+        for stmt in sql:
+            if _SQL_TEMPLATE_BLANK_RE.search(stmt):
+                raise WlksError(f"第 {no} 步 SQL 仍含未填写的【】标记，拒绝执行")
         if not sql and not file_name:
             continue
-        steps.append({
+        step = {
             "no": no, "title": title,
             "kind": "sql_file" if (file_name and sql) else ("file" if file_name else "sql"),
             "sql": sql, "file": file_name, "content": file_content,
-        })
+        }
+        steps.append(_apply_file_database_sql(step))
     if not steps:
         raise WlksError("AI 方案里没有任何可执行的 SQL 或答案文件")
     steps.sort(key=lambda s: int(s["no"]))
@@ -706,8 +938,11 @@ def apply_ai_plan(
     """Execute an AI-generated step plan after explicit confirmation.
 
     Existing answer files are backed up first.  SQL is executed on the current
-    practice database; file contents are written only to the question's
-    answer folder (names are restricted to a single file name).
+    practice database *and* file contents are written to the question's
+    answer folder (names are restricted to a single file name).  A completed
+    trigger/procedure file is also merged into the SQL list so writing the txt
+    alone can never claim the database side was done.  CREATE objects are
+    read back from information_schema after execution.
     """
     if not confirm:
         raise WlksError("写入练习数据库/答题文件前需要明确确认")
@@ -719,7 +954,15 @@ def apply_ai_plan(
     if not isinstance(steps, list) or not steps:
         raise WlksError("AI 方案为空，请先重新进行 AI 解析")
     folder = Path(record.get("answer_folder") or "")
-    clean_steps = sorted(steps, key=lambda s: int(s.get("no") or 0))
+    clean_steps: list[dict[str, Any]] = []
+    for raw_step in sorted((s for s in steps if isinstance(s, dict)), key=lambda s: int(s.get("no") or 0)):
+        step = dict(raw_step)
+        step["sql"] = [
+            _strip_sql_fence(stmt)
+            for stmt in (raw_step.get("sql") or [])
+            if isinstance(stmt, str) and _strip_sql_fence(stmt)
+        ]
+        clean_steps.append(_apply_file_database_sql(step))
     for step in clean_steps:
         fname = step.get("file")
         if fname and (not isinstance(fname, str) or Path(fname).name != fname or fname in {".", ".."}):
@@ -731,32 +974,66 @@ def apply_ai_plan(
     results: list[dict[str, Any]] = []
     conn = None
     port: int | None = None
+    object_refs: list[tuple[int, str, str | None, str]] = []
+    object_checks: list[dict[str, Any]] = []
+    db_objects: list[dict[str, Any]] = []
     try:
         conn, port = _connect(config, record)
         with conn.cursor() as cur:
             for step in clean_steps:
                 item: dict[str, Any] = {
                     "no": int(step.get("no") or 0), "title": str(step.get("title") or ""),
-                    "ok": False, "sql_count": len(step.get("sql") or []), "file": None,
+                    "ok": False, "sql_count": len(step.get("sql") or []),
+                    "sql_executed": 0, "rowcount": 0,
+                    "sql_from_file": bool(step.get("sql_from_file")), "file": None,
                 }
                 try:
                     for stmt in step.get("sql") or []:
                         cur.execute(stmt)
+                        item["sql_executed"] += 1
+                        try:
+                            affected = int(cur.rowcount or 0)
+                        except Exception:
+                            affected = 0
+                        if affected > 0:
+                            item["rowcount"] += affected
+                        created = _created_object(stmt)
+                        if created is not None and created[0] in _VERIFIABLE_DB_OBJECTS:
+                            object_refs.append((item["no"], created[0], created[1], created[2]))
                     if step.get("file"):
                         target = folder / str(step["file"])
                         target.write_bytes(str(step.get("content") or "").encode("utf-8"))
                         item["file"] = str(target)
                     item["ok"] = True
-                    item["detail"] = "SQL 已执行" + ("，答案文件已写入" if step.get("file") else "")
+                    parts: list[str] = []
+                    if item["sql_executed"]:
+                        parts.append(f"数据库 SQL 已执行 {item['sql_executed']} 条")
+                        if item["rowcount"]:
+                            parts.append(f"影响 {item['rowcount']} 行")
+                    if step.get("file"):
+                        parts.append("答案文件已写入")
+                    item["detail"] = "，".join(parts) or "操作已完成"
                 except Exception as exc:
                     item["detail"] = f"{type(exc).__name__}: {exc}"
                     results.append(item)
                     return {"ok": False, "results": results, "failed_step": item["no"], "message": f"第 {item['no']} 步失败：{exc}", "backups": backups}
                 results.append(item)
+        # Prove persisted DDL objects exist in MySQL after successful execution.
+        for step_no, kind, schema, name in object_refs:
+            exists, detail = _created_object_exists(conn, kind, schema, name)
+            object_checks.append({
+                "name": f"{step_no}. 数据库对象 {kind.upper()} {name} 已保存",
+                "ok": exists,
+                "detail": detail if exists else f"执行后在数据库中未找到：{detail}",
+            })
+            db_objects.append({
+                "step": step_no, "kind": kind, "name": name,
+                "schema": schema or "", "exists": exists, "detail": detail,
+            })
     finally:
         if conn is not None:
             conn.close()
-    checks: list[dict[str, Any]] = []
+    checks: list[dict[str, Any]] = list(object_checks)
     for step in clean_steps:
         no = int(step.get("no") or 0)
         if step.get("file"):
@@ -768,12 +1045,17 @@ def apply_ai_plan(
             except Exception as exc:
                 checks.append({"name": f"{no}. 答案文件 {step['file']} 可回读", "ok": False, "detail": str(exc)})
         if step.get("sql"):
-            checks.append({"name": f"{no}. SQL 已执行（{len(step['sql'])} 条）", "ok": True, "detail": "执行过程中未报错"})
+            result_item = next((r for r in results if r.get("no") == no), {})
+            checks.append({
+                "name": f"{no}. 数据库 SQL 已执行（{len(step['sql'])} 条）",
+                "ok": bool(result_item.get("ok")) and int(result_item.get("sql_executed") or 0) == len(step["sql"]),
+                "detail": "执行过程中未报错；影响行数 " + str(result_item.get("rowcount") or 0),
+            })
     all_ok = all(c["ok"] for c in checks)
     return {
         "ok": all_ok, "results": results, "backups": backups,
-        "verification": {"ok": all_ok, "checks": checks, "port": port},
-        "message": "AI 方案已写入并完成文件回读校验" if all_ok else "AI 方案已执行，但部分文件回读不一致，请检查",
+        "verification": {"ok": all_ok, "checks": checks, "port": port, "db_objects": db_objects},
+        "message": "AI 方案已写入数据库并完成对象 / 文件回读校验" if all_ok else "AI 方案已执行，但部分数据库对象或文件回读校验未通过，请检查",
     }
 
 
