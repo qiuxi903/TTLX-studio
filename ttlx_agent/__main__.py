@@ -127,7 +127,28 @@ def build_parser() -> argparse.ArgumentParser:
     ce.add_argument("paths", nargs="+")
     ce.add_argument("--json", action="store_true")
     sub.add_parser("edge-guard", help="命令行启动 Edge 练习保护（关闭 Edge 或 Ctrl+C 后自动恢复客户端）")
-    sub.add_parser("questions", help="列出按题目组织的统一题库")
+    qp = sub.add_parser("questions", help="列出/搜索/编辑/删除统一题库")
+    qp.add_argument("--json", action="store_true", help="以 JSON 输出")
+    qp.add_argument("--search", "-s", default="", help="按题干、选项、解析、来源搜索")
+    qp.add_argument("--kind", choices=["all", "choice", "mysql", "explained"], default="all")
+    qp.add_argument("--page", type=int, default=1)
+    qp.add_argument("--page-size", type=int, default=20)
+    qp.add_argument("--show", default=None, help="显示指定 id 的完整题目 JSON")
+    qp.add_argument("--edit", nargs=2, metavar=("ID", "JSON"), default=None, help="修改题目，JSON 如 {\"answer\":\"B\",\"explanation\":\"...\"}")
+    qp.add_argument("--delete", nargs="+", metavar="ID", default=None, help="删除一题或多题")
+    qp.add_argument("--delete-query", default=None, help="删除匹配 --search/--kind 的全部题目")
+    qp.add_argument("--yes", action="store_true", help="确认批量删除")
+    qp.add_argument("--export", default=None, help="导出为 JSON 文件")
+    qp.add_argument("--import", dest="import_path", default=None, help="从 JSON 文件导入题目")
+    qp.add_argument("--replace", action="store_true", help="导入时替换全部题库")
+    sub.add_parser("storage", help="存储状态、备份、恢复")
+    sb = sub.add_parser("backup", help="立即备份 SQLite 数据库到 data/backups/")
+    sb.add_argument("--label", default="manual")
+    sb.add_argument("--json", action="store_true")
+    sr = sub.add_parser("restore", help="从备份恢复数据库（会先自动保存当前库的安全快照）")
+    sr.add_argument("backup")
+    sl = sub.add_parser("backups", help="列出可用备份")
+    sl.add_argument("--json", action="store_true")
     sub.add_parser("wlks-status", help="WLKS 客户端与练习 MySQL 状态")
     sub.add_parser("wlks-read", help="读取并收集 WLKS 当前 MySQL 实操题")
     sub.add_parser("wlks-guide", help="显示当前 MySQL 题的参考解答步骤")
@@ -303,13 +324,82 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"[{entry.get('time')}] {entry.get('text')}")
             return 0
         if args.cmd == "questions":
-            res = agent.get_questions()
-            print(f"共 {res['stats']['total']} 道题：单选 {res['stats']['choice']} · MySQL 实操 {res['stats']['mysql_practical']} · 含解析 {res['stats']['explained']}")
-            for q in res["items"][:20]:
+            if args.show:
+                rec = agent.questions.get(args.show)
+                if rec is None:
+                    print(f"找不到题目: {args.show}", file=sys.stderr)
+                    return 2
+                print(json.dumps(rec, ensure_ascii=False, indent=1))
+                return 0
+            if args.edit:
+                qid, raw = args.edit
+                try:
+                    patch = json.loads(raw)
+                except Exception as exc:
+                    print(f"修改内容不是合法 JSON: {exc}", file=sys.stderr)
+                    return 2
+                out = agent.update_question(qid, patch)
+                print(f"已修改：{out['question'].get('title') or out['question'].get('stem')}")
+                return 0
+            if args.delete:
+                out = agent.delete_questions(args.delete)
+                print(f"已删除 {out['deleted']} 道题；当前共 {out['stats']['total']} 道")
+                return 0
+            if args.delete_query is not None:
+                if not args.yes:
+                    probe = agent.questions.search(args.delete_query, kind=args.kind, page=1, page_size=1)
+                    print(f"将删除匹配的 {probe['total']} 道题；请加 --yes 确认。")
+                    return 2
+                out = agent.delete_questions(all_matching={"query": args.delete_query, "kind": args.kind})
+                print(f"已删除 {out['deleted']} 道题；当前共 {out['stats']['total']} 道")
+                return 0
+            if args.export:
+                out = agent.export_questions(kind=args.kind, output=args.export)
+                print(f"已导出 {out['count']} 道题到 {out['path']}")
+                return 0
+            if args.import_path:
+                out = agent.import_questions(args.import_path, replace=args.replace)
+                print(f"已导入 {out['imported']} 道题；当前共 {out['total']} 道")
+                return 0
+            res = agent.get_questions(query=args.search, kind=args.kind, page=args.page, page_size=args.page_size)
+            if args.json:
+                _out(res, as_json=True)
+                return 0
+            st = res["stats"]
+            print(f"共 {st['total']} 道题：单选 {st['choice']} · MySQL 实操 {st['mysql_practical']} · 含解析 {st['explained']} · AI 学习 {st['ai_learned']}")
+            if args.search or args.kind != "all":
+                print(f"当前筛选：{res['total']} 道（第 {res['page']}/{res['pages']} 页）")
+            for q in res["items"]:
                 if q.get("kind") == "mysql_practical":
-                    print(f"  [{q.get('type_label')}] {q.get('title')} · {len(q.get('tasks') or [])} 项任务")
+                    print(f"  [{q.get('id')}] {q.get('title')} · {len(q.get('tasks') or [])} 项任务")
                 else:
-                    print(f"  [单选] {q.get('stem','')[:52]}  答案 {q.get('answer')}  来源 {len(q.get('sources') or [])}")
+                    print(f"  [{q.get('id')}] {q.get('stem','')[:52]}  答案 {q.get('answer')}  来源 {len(q.get('sources') or [])}")
+            return 0
+        if args.cmd == "storage":
+            info = agent.storage_info()
+            info["questions"] = agent.questions.stats()
+            _out(info, as_json=True)
+            return 0
+        if args.cmd == "backup":
+            res = agent.backup_storage(args.label)
+            if args.json:
+                _out(res, as_json=True)
+            else:
+                print(f"已备份到 {res['path']}")
+            return 0
+        if args.cmd == "backups":
+            items = agent.list_backups()
+            if args.json:
+                _out(items, as_json=True)
+            else:
+                for b in items:
+                    print(f"{b['modified']}  {b['bytes']:>10,} 字节  {b['name']}")
+                if not items:
+                    print("暂无备份")
+            return 0
+        if args.cmd == "restore":
+            res = agent.restore_storage(args.backup)
+            print(f"已从 {res['restored_from']} 恢复，共 {res['questions']} 道题；恢复前安全快照：{res['safety_backup']}")
             return 0
         if args.cmd == "wlks-status":
             _out(agent.wlks_status(), as_json=True)

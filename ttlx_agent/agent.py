@@ -21,8 +21,9 @@ from .codec import TTLXCodecError, codec_encode, codec_open
 from .config import Config
 from .edge_guard import EdgeGuard, EdgeGuardError
 from .normalize import norm, option_body, stem_key, valid_choice
-from .paths import bank_file, legacy_dir, runs_dir
+from .paths import bank_file, data_dir, legacy_dir, runs_dir
 from .questions import QuestionStore
+from .storage import Database, create_backup, db_path, list_backups, migrate_legacy_json, restore_backup
 from .report import build_report
 from .saved_answers import SavedAnswerError, SavedAnswerReader, SavedRecord, find_model_dll, find_ps32, saved_as_dict
 from .verifier import verify_approximate, verify_with_log
@@ -75,7 +76,24 @@ class Agent:
         self.saved_reader = saved_reader
         self.ai_solver = ai_solver or ai_module.solve_question
         self.ai_tester = ai_tester or ai_module.test_connection
-        self.ai_cache = AICache()
+        # v1.5.0: one-time, verified migration of legacy JSON files into SQLite.
+        # Old JSON files are copied to data/backup-json-pre-sqlite-<stamp>/ and
+        # left untouched as read-only archives.
+        self.storage: Database | None = None
+        self.migration: dict[str, Any] = {}
+        try:
+            self.storage = Database()
+            self.migration = migrate_legacy_json(self.storage)
+            try:
+                self.storage.auto_backup(min_interval_seconds=20 * 3600)
+            except Exception:
+                pass
+        except Exception as exc:
+            # Never block startup on a migration problem; the old JSON files
+            # remain intact and a later start will retry the migration.
+            self.migration = {"migrated": False, "error": str(exc)}
+            self.storage = None
+        self.ai_cache = AICache(db=self.storage) if self.storage is not None else AICache()
         self.cancel_event = threading.Event()
         self.edge_guard = EdgeGuard(
             lambda event, payload: self.emit(event, payload),
@@ -87,7 +105,7 @@ class Agent:
         except Exception as exc:
             self.bank = None
             self.bank_error = str(exc)
-        self.questions = QuestionStore()
+        self.questions = QuestionStore(db=self.storage) if self.storage is not None else QuestionStore()
         self._wlks_ai_plan: dict[str, Any] | None = None
         if self.bank is not None:
             self.questions.sync_choice_from_bank(self.bank.data)
@@ -142,10 +160,11 @@ class Agent:
         so future startups can restore the question without scanning runs.
         """
         counts: dict[str, Any] = {"added": 0, "updated": 0, "enriched": 0, "unchanged": 0, "skipped": 0}
-        if not isinstance(self.ai_cache.data, dict) or not self.ai_cache.data:
+        cache_view = self.ai_cache.data
+        if not isinstance(cache_view, dict) or not cache_view:
             return counts
         missing: list[tuple[str, dict[str, Any]]] = []
-        for key, rec in list(self.ai_cache.data.items()):
+        for key, rec in list(cache_view.items()):
             if not isinstance(rec, dict):
                 continue
             stem = str(rec.get("stem") or "").strip()
@@ -179,7 +198,7 @@ class Agent:
             cache_changed = True
             counts[action] = int(counts.get(action, 0)) + 1
         if cache_changed:
-            self.ai_cache.save()
+            self.ai_cache.replace_all(self.ai_cache.data)
         return counts
 
     @property
@@ -354,6 +373,7 @@ class Agent:
             "edge_guard": self.edge_guard.status(),
             "clients": self._client_status(),
             "questions": self.questions.stats(),
+            "storage": self.storage_info(),
             "config": self.config.public(),
         }
 
@@ -427,8 +447,115 @@ class Agent:
         return summary
 
     # ------------------------------------------------------------------ flat question bank / WLKS MySQL
-    def get_questions(self) -> dict[str, Any]:
-        return {"items": self.questions.items, "stats": self.questions.stats()}
+    def get_questions(
+        self,
+        query: str = "",
+        kind: str = "all",
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        """Paged/filtered question bank query executed in SQLite."""
+        res = self.questions.search(query, kind=kind or "all", page=page, page_size=page_size)
+        res["stats"] = self.questions.stats()
+        res["filtered"] = res["total"]
+        return res
+
+    def update_question(self, question_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+        record = self.questions.update_question(str(question_id or ""), patch or {})
+        self.emit("questions_updated", self.questions.stats())
+        return {"ok": True, "question": record, "stats": self.questions.stats()}
+
+    def delete_questions(self, ids: list[str] | None = None, *, all_matching: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Delete selected question ids, or every row matching a filter.
+
+        ``all_matching={"query": "...", "kind": "..."}`` deletes all matching
+        rows (used by "select all" + bulk delete) in one transaction.
+        """
+        if all_matching is not None:
+            res = self.questions.search(
+                str(all_matching.get("query") or ""), kind=str(all_matching.get("kind") or "all"),
+                page=1, page_size=500, ids_only=True,
+            )
+            # Loop pages until no matching ids remain (search is stable while deleting).
+            removed = 0
+            while True:
+                ids_now = self.questions.search(
+                    str(all_matching.get("query") or ""), kind=str(all_matching.get("kind") or "all"),
+                    page=1, page_size=500, ids_only=True,
+                )["items"]
+                if not ids_now:
+                    break
+                removed += self.questions.delete_many(ids_now)
+                if removed > 1_000_000:
+                    break
+        else:
+            removed = self.questions.delete_many(ids or [])
+        self.emit("questions_updated", self.questions.stats())
+        return {"ok": True, "deleted": removed, "stats": self.questions.stats()}
+
+    def export_questions(self, *, kind: str = "all", output: str | None = None, ids: list[str] | None = None) -> dict[str, Any]:
+        """Export questions as the legacy JSON document (for backup / sharing)."""
+        items = self.questions.export_items(kind=kind or "all", ids=ids)
+        doc = {"version": 1, "exported_at": _now(), "items": items}
+        if output:
+            target = Path(output).expanduser().resolve()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+            return {"ok": True, "path": str(target), "count": len(items)}
+        return {"ok": True, "count": len(items), "document": doc}
+
+    def import_questions(self, document: Any, *, replace: bool = False) -> dict[str, Any]:
+        if isinstance(document, str):
+            text = document
+            try:
+                document = json.loads(Path(text).read_text(encoding="utf-8-sig")) if Path(text).is_file() else json.loads(text)
+            except Exception as exc:
+                raise AgentError(f"无法读取要导入的题库：{exc}") from exc
+        items = document.get("items") if isinstance(document, dict) else document
+        if not isinstance(items, list):
+            raise AgentError("导入内容格式不正确：需要包含 items 列表的 JSON")
+        res = self.questions.import_items(items, replace=replace)
+        self.emit("questions_updated", self.questions.stats())
+        return {"ok": True, **res, "stats": self.questions.stats()}
+
+    def storage_info(self) -> dict[str, Any]:
+        db = self.storage or self.questions.db
+        info: dict[str, Any] = {
+            "engine": "sqlite",
+            "path": str(db.path),
+            "exists": Path(db.path).is_file(),
+            "schema_version": db.get_meta("schema_version"),
+            "migrated_at": db.get_meta("legacy_json_migrated"),
+            "migration": self.migration,
+            "backups": len(list_backups(db)),
+        }
+        try:
+            info["bytes"] = Path(db.path).stat().st_size
+        except OSError:
+            info["bytes"] = 0
+        return info
+
+    def backup_storage(self, label: str = "manual") -> dict[str, Any]:
+        db = self.storage or self.questions.db
+        path = create_backup(db, label)
+        return {"ok": True, "path": str(path), "backups": list_backups(db)}
+
+    def restore_storage(self, backup: str) -> dict[str, Any]:
+        db = self.storage or self.questions.db
+        res = restore_backup(db, backup)
+        # Re-open stores on the restored database.
+        self.storage = Database(db.path)
+        self.questions = QuestionStore(db=self.storage)
+        self.ai_cache = AICache(db=self.storage)
+        try:
+            self.bank = Bank.load(build_if_missing=True)
+        except Exception as exc:
+            self.bank_error = str(exc)
+        self.emit("questions_updated", self.questions.stats())
+        return res
+
+    def list_backups(self) -> list[dict[str, Any]]:
+        return list_backups(self.storage or self.questions.db)
 
     def _practical_record(self, question_id: str | None = None) -> dict[str, Any] | None:
         if question_id:

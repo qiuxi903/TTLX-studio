@@ -74,7 +74,28 @@ class Bridge:
         if cmd == "get_bank":
             return a.get_bank()
         if cmd == "get_questions":
-            return a.get_questions()
+            return a.get_questions(
+                query=str(params.get("query") or ""),
+                kind=str(params.get("kind") or "all"),
+                page=int(params.get("page") or 1),
+                page_size=int(params.get("page_size") or 50),
+            )
+        if cmd == "update_question":
+            return a.update_question(str(params.get("id") or ""), params.get("patch") or {})
+        if cmd == "delete_questions":
+            return a.delete_questions(params.get("ids") or None, all_matching=params.get("all_matching") if isinstance(params.get("all_matching"), dict) else None)
+        if cmd == "export_questions":
+            return a.export_questions(kind=str(params.get("kind") or "all"), output=params.get("output") or None, ids=params.get("ids") or None)
+        if cmd == "import_questions":
+            return a.import_questions(params.get("document") if "document" in params else params.get("path"), replace=bool(params.get("replace", False)))
+        if cmd == "storage_info":
+            return a.storage_info()
+        if cmd == "backup_storage":
+            return a.backup_storage(str(params.get("label") or "manual"))
+        if cmd == "list_backups":
+            return {"backups": a.list_backups()}
+        if cmd == "restore_storage":
+            return a.restore_storage(str(params.get("backup") or ""))
         if cmd == "rebuild_bank":
             return a.rebuild_bank()
         if cmd == "list_runs":

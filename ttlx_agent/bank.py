@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .normalize import norm, option_body, stem_key, valid_choice
-from .paths import bank_file, legacy_dir
+from .paths import bank_file, data_dir, legacy_dir
+from .storage import Database, db_path
 
 
 def _load_json(path: Path) -> Any:
@@ -323,13 +324,94 @@ def build_bank(legacy: Path | None = None) -> dict[str, Any]:
     return bank
 
 
+def _bank_db(path: Path | None = None) -> Database:
+    """Resolve the SQLite database for a legacy-style bank path.
+
+    ``path`` may be a ``bank.json`` (legacy) or a ``*.db`` path; either way the
+    data lives in the SQLite database in that directory.
+    """
+    if path is None:
+        target = db_path()
+    else:
+        p = Path(path)
+        target = p if p.suffix.lower() in (".db", ".sqlite", ".sqlite3") else p.with_name("ttlx.db")
+    return Database(target)
+
+
+def load_bank_data(db: Database | None = None) -> dict[str, Any]:
+    """Reassemble the historical bank dict from SQLite tables."""
+    db = db or Database()
+    with db.read() as conn:
+        papers = [json.loads(r["data_json"]) for r in conn.execute("SELECT data_json FROM bank_papers ORDER BY position ASC, rowid ASC")]
+        entries = conn.execute("SELECT * FROM bank_entries ORDER BY rowid ASC").fetchall()
+        meta_rows = conn.execute("SELECT key, value FROM bank_meta").fetchall()
+    index: dict[str, dict[str, Any]] = {}
+    conflicts: list[dict[str, Any]] = []
+    for r in entries:
+        data = json.loads(r["data_json"])
+        if r["variant"] == "primary":
+            index[str(r["stem_key"])] = data
+        else:
+            kept = index.get(str(r["stem_key"])) or {}
+            conflicts.append({"stem_key": str(r["stem_key"]), "kept": kept, "other": data})
+    out: dict[str, Any] = {}
+    for r in meta_rows:
+        try:
+            out[str(r["key"])] = json.loads(r["value"])
+        except Exception:
+            out[str(r["key"])] = r["value"]
+    out.setdefault("version", 1)
+    out.setdefault("built_at", None)
+    out.setdefault("source", "")
+    out.setdefault("stats", {})
+    out["papers"] = papers
+    out["index"] = index
+    out["conflicts"] = conflicts
+    return out
+
+
 def save_bank(bank: dict[str, Any], path: Path | None = None) -> Path:
-    target = Path(path) if path else bank_file()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps(bank, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(target)
-    return target
+    """Persist the bank into SQLite (legacy callers pass ``bank.json`` paths)."""
+    db = _bank_db(path)
+    db.connect()
+    papers = [p for p in (bank.get("papers") or []) if isinstance(p, dict)]
+    index = bank.get("index") if isinstance(bank.get("index"), dict) else {}
+    conflicts = [c for c in (bank.get("conflicts") or []) if isinstance(c, dict)]
+    meta = {k: v for k, v in bank.items() if k not in ("papers", "index", "conflicts")}
+    with db.tx() as conn:
+        conn.execute("DELETE FROM bank_papers")
+        for i, paper in enumerate(papers):
+            pid = str(paper.get("id") or f"paper-{i}")
+            conn.execute("INSERT OR REPLACE INTO bank_papers(id, position, data_json) VALUES (?,?,?)", (pid, i, json.dumps(paper, ensure_ascii=False)))
+        conn.execute("DELETE FROM bank_entries")
+        for skey, entry in index.items():
+            if not isinstance(entry, dict):
+                continue
+            conn.execute(
+                "INSERT OR REPLACE INTO bank_entries(stem_key, variant, paper_id, q, answer, pick, explanation, mnemonic, stem, data_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (str(skey), "primary", entry.get("paper_id"), entry.get("q"), entry.get("answer"), entry.get("pick"),
+                 entry.get("explanation"), entry.get("mnemonic"), entry.get("stem"), json.dumps(entry, ensure_ascii=False)),
+            )
+        for c in conflicts:
+            other = c.get("other")
+            if not isinstance(other, dict):
+                continue
+            skey = str(c.get("stem_key") or other.get("stem_key") or "")
+            if not skey:
+                continue
+            variant = "alt:" + str(other.get("paper_id") or "") + ":" + str(other.get("q") or "")
+            conn.execute(
+                "INSERT OR REPLACE INTO bank_entries(stem_key, variant, paper_id, q, answer, pick, explanation, mnemonic, stem, data_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (skey, variant, other.get("paper_id"), other.get("q"), other.get("answer"), other.get("pick"),
+                 other.get("explanation"), other.get("mnemonic"), other.get("stem"), json.dumps(other, ensure_ascii=False)),
+            )
+        conn.execute("DELETE FROM bank_meta")
+        for k, v in meta.items():
+            conn.execute("INSERT OR REPLACE INTO bank_meta(key, value) VALUES (?,?)", (str(k), json.dumps(v, ensure_ascii=False)))
+    db.close()
+    return Path(path) if path else bank_file()
 
 
 def empty_bank() -> dict[str, Any]:
@@ -368,23 +450,35 @@ class Bank:
 
     @classmethod
     def load(cls, path: Path | None = None, *, build_if_missing: bool = True) -> "Bank":
+        """Load the bank from SQLite.
+
+        The first call on a fresh data directory seeds the legacy tables from
+        the historical helper artifacts (or an empty bank when none exist).
+        """
+        db = _bank_db(path)
         target = Path(path) if path else bank_file()
-        if target.exists():
-            try:
-                return cls(_load_json(target), target)
-            except Exception:
-                if not build_if_missing:
-                    raise
-        if not build_if_missing:
-            raise FileNotFoundError(f"题库文件不存在: {target}")
         try:
-            data = build_bank()
-        except FileNotFoundError:
-            # A fresh checkout has no legacy helper directory.  It starts with
-            # an empty bank and grows from answers learned through the app.
-            data = empty_bank()
-        save_bank(data, target)
-        return cls(data, target)
+            with db.read() as conn:
+                has_meta = conn.execute("SELECT COUNT(*) FROM bank_meta").fetchone()[0] > 0
+                has_papers = conn.execute("SELECT COUNT(*) FROM bank_papers").fetchone()[0] > 0
+                has_entries = conn.execute("SELECT COUNT(*) FROM bank_entries").fetchone()[0] > 0
+                seeded = has_meta or has_papers or has_entries
+            if seeded:
+                data = load_bank_data(db)
+                db.close()
+                return cls(data, target)
+            if not build_if_missing:
+                raise FileNotFoundError(f"题库数据不存在: {db.path}")
+            try:
+                data = build_bank()
+            except FileNotFoundError:
+                # A fresh checkout has no legacy helper directory.  It starts with
+                # an empty bank and grows from answers learned through the app.
+                data = empty_bank()
+            save_bank(data, target)
+            return cls(data, target)
+        finally:
+            db.close()
 
     @property
     def stats(self) -> dict[str, Any]:

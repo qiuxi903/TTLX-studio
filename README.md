@@ -6,8 +6,8 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ## 当前版本
 
-- **v1.4.0** · MySQL 实操页重做为左题右答双栏，新增一键智能答题工作流（读取 → 解题 → 写入 → 回读校验 → 生成报告）；顶栏分开显示天天乐学与 WLKS 的运行状态；新增「关于」页面；移除内置「参考解答」与「自己练一练」
-- 发行说明：[docs/release-notes-v1.4.0.md](docs/release-notes-v1.4.0.md)
+- **v1.5.0** · 存储从整文件 JSON 升级为 **SQLite 单文件 `data\ttlx.db`**（事务、索引、分页搜索）；旧 JSON 自动备份后迁移并保留为只读备份；AI 缓存合并去重；题库页支持编辑、单题删除、全选批量删除与分页搜索；CLI 新增题库删改 / 导出 / 导入与备份恢复
+- 发行说明：[docs/release-notes-v1.5.0.md](docs/release-notes-v1.5.0.md)
 - 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
 
 ### 从空白数据开始
@@ -23,9 +23,10 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 | 模块 | 说明 |
 | --- | --- |
 | 原生桌面端 | Rust `egui / eframe` 亮色 UI，七个页面：总览、智能答题、MySQL 实操、题库、工具箱、设置、关于；顶栏分别显示天天乐学与 WLKS 的运行状态 |
-| 统一题库 | 按题目（而非试卷）组织；单选题按题干 + 正确选项合并来源，保留同一题干的不同选项变体；同时支持 MySQL 实操题 |
+| 统一题库 | 按题目（而非试卷）组织；单选题按题干 + 正确选项合并来源，保留同一题干的不同选项变体；同时支持 MySQL 实操题。题库页支持搜索、分页、编辑、单题删除与全选批量删除 |
+| 本地存储 | **SQLite 单文件 `data\ttlx.db`**（WAL + 事务 + 结构版本）；旧 JSON 自动备份到 `data\backup-json-pre-sqlite-<时间>\` 后迁移并保留为只读备份；每日自动备份到 `data\backups\`，支持 `backup / backups / restore` 命令；`config.json` 与 `runs\` 报告仍为独立文件 |
 | AI 解题 | OpenAI 兼容接口（DeepSeek、OpenAI、Ollama、vLLM 等）；结构化答案、解析、速记；缓存、重试与致命错误熔断 |
-| 自动入库 | 每道 AI 成功解出的新选择题立即写入 `data/questions.json`；删除缓存、重启、重建题库后仍可离线复用；选项乱序时按正确选项文本重新映射字母 |
+| 自动入库 | 每道 AI 成功解出的新选择题立即写入 SQLite 题库（`data\ttlx.db`）；重启、重建题库后仍可离线复用；选项乱序时按正确选项文本重新映射字母 |
 | 客户端自动化 | Win32 原生快速读取题干与选项；UIA 作为后备；扫描只点击一次题号 1，其余用 F2 翻题；作答每题只点击一次选项 |
 | 落盘校验 | 调用客户端自带的 `TTLX.Model.dll` 解码 gzip + BinaryFormatter 答案文件；支持历史映射与「待确认」状态，不伪报成功 |
 | 安全阀 | 有未解题时一键流程停在作答前；归位失败中止；Edge 保护期间拒绝操作被暂停的客户端 |
@@ -84,10 +85,12 @@ python -S -m ttlx_agent status    # -S 禁用 site-packages，验证不依赖外
 
 | 路径 | 内容 | 是否入库 |
 | --- | --- | --- |
+| `data/ttlx.db` | **SQLite 主存储**：统一题库（历史题 + AI 新收录 + 实操题）、旧试卷索引、遗留 AI 缓存、运行索引 | 否 |
+| `data/ttlx.db-wal` / `-shm` | SQLite WAL 日志与共享内存（正常运行时存在，关闭后自动合并） | 否 |
+| `data/backups/` | 自动 / 手动数据库备份 `ttlx-<时间>.db`（保留最近 10 份） | 否 |
+| `data/backup-json-pre-sqlite-<时间>/` | 首次迁移前的旧 JSON 原样备份 | 否 |
 | `data/config.json` | 本机设置，包含 API Key（明文 JSON） | 否 |
-| `data/questions.json` | 统一的按题目题库（历史题 + AI 新收录 + 实操题） | 否 |
-| `data/bank.json` | 从旧版助手导入的试卷式题库 | 否 |
-| `data/ai_cache.json` | AI 答案缓存（含题干 / 选项） | 否 |
+| `data/questions.json` / `bank.json` / `ai_cache.json` | **仅迁移前存在**；v1.5.0 起不再写入，保留为只读备份，可手动删除 | 否 |
 | `data/bridge.log` | Rust ↔ Python 桥日志 | 否 |
 | `runs/<run_id>/` | 每次运行的扫描、答案、校验与报告 | 否 |
 
@@ -145,6 +148,21 @@ python -S -m ttlx_agent wlks-read
 python -S -m ttlx_agent wlks-apply --confirm   # 应用已保存的 MySQL 方案：会写数据库与答题文件，需显式确认
 ```
 
+题库管理与存储：
+
+```powershell
+python -S -m ttlx_agent questions --search 索引 --page 1
+python -S -m ttlx_agent questions --edit <题目ID> '{"answer":"B","explanation":"新的解析"}'
+python -S -m ttlx_agent questions --delete <题目ID> [更多ID...]
+python -S -m ttlx_agent questions --delete-query "关键词" --kind choice --yes
+python -S -m ttlx_agent questions --export backup-questions.json
+python -S -m ttlx_agent questions --import backup-questions.json [--replace]
+python -S -m ttlx_agent storage      # 存储引擎、schema 版本、数据库路径与迁移信息
+python -S -m ttlx_agent backup       # 立即备份到 data/backups/
+python -S -m ttlx_agent backups      # 列出备份
+python -S -m ttlx_agent restore <备份文件>
+```
+
 MySQL 的解题模式、回读校验与报告生成在桌面端「MySQL 实操」页使用，对应桥命令 `wlks_solve`、`wlks_verify`、`wlks_report`；旧的内置指南 / SQL 练习命令仍保留在 CLI 中但不再提供内置九步答案，界面已移除这两个区块。
 
 ## 架构
@@ -154,6 +172,7 @@ MySQL 的解题模式、回读校验与报告生成在桌面端「MySQL 实操�
 │  Rust 前端 (bin/ttlx-studio) │  stdin:  {"id","cmd","params"} │  Python Agent (ttlx_agent)           │
 │  egui / eframe 0.29          │ ◄──────────────────────────► │                                      │
 │  · 七个页面 / 实时事件       │  stdout: {"type":"event"...}  │  agent.py      工作流状态机           │
+│                              │                              │  storage.py    SQLite / 迁移 / 备份  │
 │  · 侧车进程管理 / 自动重连   │          {"type":"response"} │  bridge.py     JSONL 协议             │
 └──────────────────────────────┘                              │  bank.py       试卷式题库 / 模糊匹配   │
                                                               │  questions.py  按题目题库 / AI 自动入库│
@@ -172,6 +191,7 @@ ttlx-studio/
 ├─ bin/ttlx-studio.exe          发行包中的已编译 Rust 前端
 ├─ data/                       运行时数据（空白；除 README 外被忽略）
 ├─ runs/                       运行产物（自动创建并被忽略）
+├─ docs/release-notes-v1.5.0.md
 ├─ docs/release-notes-v1.4.0.md
 ├─ docs/release-notes-v1.3.1.md
 ├─ docs/release-notes-v1.3.0.md
@@ -194,6 +214,7 @@ ttlx-studio/
 │  ├─ winproc.py / edge_guard.py
 │  ├─ codec.py                  TTLX 配置编解码
 │  ├─ wlks.py / wlks_guide.py   MySQL 实操
+│  ├─ storage.py               SQLite 存储、JSON 迁移、备份恢复
 │  ├─ _vendor/                  comtypes / PyMySQL（含许可证）
 │  └─ assets/read_answers32.ps1
 ├─ tests/                       自包含 pytest 测试
@@ -224,7 +245,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-在 Windows / Python 3.14 的开发机上：**89 passed, 3 skipped**。跳过项为 2 个需要 32 位 PowerShell / `TTLX.Model.dll` 的落盘回读测试，以及 1 个需要 6033 练习 MySQL 服务的集成测试；其余测试全部使用合成夹具或临时目录。
+在 Windows / Python 3.14 的开发机上：**97 passed, 3 skipped**。跳过项为 2 个需要 32 位 PowerShell / `TTLX.Model.dll` 的落盘回读测试，以及 1 个需要 6033 练习 MySQL 服务的集成测试；其余测试全部使用合成夹具或临时目录。v1.5.0 新增 `tests/test_storage_sqlite.py`（迁移保真与幂等、损坏 JSON 保护、CRUD、搜索分页、缓存合并、备份恢复、2 万题性能）。
 
 ## 已知边界
 

@@ -78,10 +78,11 @@ def test_ai_answer_is_saved_to_visible_bank_reused_without_cache_or_ai_and_survi
     assert entry["sources"] == [AI_SOURCE_LABEL] and entry["tags"] == ["AI 补充"]
     assert entry["first_learned_at"] and entry["learned_at"]
 
-    # The AI cache also carries the full question for future recovery.
-    cache_doc = json.loads((data / "ai_cache.json").read_text(encoding="utf-8"))
-    cached = cache_doc[stem_key(STEM)]
-    assert cached["stem"] == STEM and cached["options"] == OPTIONS and cached["pick"] == "乙选项"
+    # v1.5.0: durable data lives in SQLite; the AI cache no longer writes a
+    # separate JSON file (cache entries are merged into the question bank).
+    assert (data / "ttlx.db").is_file()
+    assert not (data / "questions.json").exists() and not (data / "ai_cache.json").exists()
+    assert store.get(entry["id"])["origin"] == "ai"
 
     # Rebuilding the historical bank must not erase locally learned questions.
     agent.rebuild_bank()
@@ -89,9 +90,8 @@ def test_ai_answer_is_saved_to_visible_bank_reused_without_cache_or_ai_and_survi
     assert after_rebuild.stats()["total"] == 1 and after_rebuild.stats()["ai_learned"] == 1
     assert after_rebuild.get(entry["id"])["explanation"] == "乙选项符合题意。"
 
-    # A fresh process, no AI cache file at all, shuffled options, offline bank-only:
+    # A fresh process, no separate cache at all, shuffled options, offline bank-only:
     # the learned entry itself is now a local answer source.
-    (data / "ai_cache.json").unlink()
     shuffled = ["A. 丁选项", "B. 甲选项", "C. 乙选项", "D. 丙选项"]
     scan2 = [{"q": 1, "text": STEM.replace("（", "(").replace("，", "， "), "options": shuffled, "settled": True}]
     agent2 = Agent(config=_config(tmp_path), backend=ScanBackend(scan2))
@@ -105,7 +105,7 @@ def test_ai_answer_is_saved_to_visible_bank_reused_without_cache_or_ai_and_survi
     assert item["answer"] == "C" and item["pick"] == "乙选项" and item["model"] == "mock-reasoner"
     assert len(calls) == 1  # no second API request
     assert not (data / "ai_cache.json").exists()
-    assert QuestionStore(data / "questions.json").stats()["total"] == 1
+    assert QuestionStore(data / "ttlx.db").stats()["total"] == 1
 
 
 def test_old_ai_cache_is_backfilled_from_run_artifact_once_and_persisted(env):
@@ -136,26 +136,28 @@ def test_old_ai_cache_is_backfilled_from_run_artifact_once_and_persisted(env):
 
     first = Agent(config=_config(tmp_path))
     assert first.ai_backfill["added"] == 1
-    store = QuestionStore(data / "questions.json")
+    store = QuestionStore(data / "ttlx.db")
     assert store.stats()["total"] == 1 and store.stats()["ai_learned"] == 1
     entry = store.lookup_choice(STEM, OPTIONS)
     assert entry and entry["pick"] == "乙选项" and entry["model"] == "mock-old-model"
     assert entry["first_learned_at"]
-    saved_cache = json.loads((data / "ai_cache.json").read_text(encoding="utf-8"))
-    assert saved_cache[stem_key(STEM)]["stem"] == STEM
-    assert saved_cache[stem_key(STEM)]["options"] == OPTIONS
+    # v1.5.0: the legacy ai_cache.json was migrated into SQLite and left intact
+    # as a read-only archive; the learned question now lives in ttlx.db.
+    assert (data / "ai_cache.json").is_file()
+    assert first.migration.get("migrated") is True
 
     # Restart: reconcile is idempotent, no duplicate rows, original timestamp kept.
     second = Agent(config=_config(tmp_path))
     assert second.ai_backfill["added"] == 0 and second.ai_backfill.get("unchanged") == 1
-    again = QuestionStore(data / "questions.json")
+    again = QuestionStore(data / "ttlx.db")
     assert again.stats()["total"] == 1 and again.stats()["ai_learned"] == 1
     assert again.get(entry["id"])["first_learned_at"] == entry["first_learned_at"]
-    # Even with run artifacts removed, the enriched cache can restore the entry.
-    (data / "questions.json").unlink()
+    # The durable answer survives even when run artifacts are removed.
+    import shutil
+    shutil.rmtree(tmp_path / "runs", ignore_errors=True)
     restored = Agent(config=_config(tmp_path))
-    assert restored.ai_backfill["added"] == 1
-    assert QuestionStore(data / "questions.json").lookup_choice(STEM, OPTIONS)["pick"] == "乙选项"
+    assert restored.ai_backfill["added"] == 0
+    assert QuestionStore(data / "ttlx.db").lookup_choice(STEM, OPTIONS)["pick"] == "乙选项"
 
 
 def test_record_ai_choice_is_deduplicated_and_refreshes_explanation(tmp_path):

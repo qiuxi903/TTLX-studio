@@ -142,10 +142,14 @@ def test_fresh_install_loads_empty_bank_without_legacy_folder(tmp_path, monkeypa
     target = tmp_path / "data" / "bank.json"
     bank = Bank.load(target, build_if_missing=True)
     assert bank.stats["questions"] == 0 and bank.papers == []
-    assert target.is_file()
-    saved = json.loads(target.read_text(encoding="utf-8"))
+    # v1.5.0: bank data is stored in SQLite; no legacy bank.json is written.
+    db = tmp_path / "data" / "ttlx.db"
+    assert db.is_file() and not target.exists()
+    from ttlx_agent.storage import Database
+    from ttlx_agent.bank import load_bank_data
+    saved = load_bank_data(Database(db))
     assert saved["papers"] == [] and saved["index"] == {} and saved["conflicts"] == []
-    # Reloading the empty file must remain a valid, usable Bank.
+    # Reloading the empty database must remain a valid, usable Bank.
     again = Bank.load(target, build_if_missing=False)
     assert again.lookup("任何题目", OPTIONS) is None
     assert empty_bank()["stats"]["questions"] == 0
@@ -172,4 +176,11 @@ def test_legacy_import_is_opt_in_and_ignores_sibling_helper(tmp_path, monkeypatc
 def test_save_bank_round_trips_empty_bank(tmp_path):
     target = tmp_path / "bank.json"
     save_bank(empty_bank(), target)
-    assert json.loads(target.read_text(encoding="utf-8"))["stats"]["papers"] == 0
+    # v1.5.0: persisted into SQLite (ttlx.db next to the legacy path).
+    from ttlx_agent.storage import Database
+    from ttlx_agent.bank import load_bank_data
+    db = tmp_path / "ttlx.db"
+    assert db.is_file() and not target.exists()
+    assert load_bank_data(Database(db))["stats"]["papers"] == 0
+    reloaded = Bank.load(target, build_if_missing=False)
+    assert reloaded.stats["papers"] == 0

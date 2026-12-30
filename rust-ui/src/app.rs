@@ -10,7 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const APP_TITLE: &str = "TTLX Studio · 智能练习助手";
-const APP_VERSION: &str = "1.4.0";
+const APP_VERSION: &str = "1.5.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -39,6 +39,9 @@ enum Pending {
     Rebuild,
     Runs,
     Questions,
+    QuestionUpdate,
+    QuestionsDelete,
+    StorageInfo,
     WlksStatus,
     WlksRead,
     WlksGuide,
@@ -161,6 +164,23 @@ pub struct TtlxApp {
     questions_stats: QuestionsStats,
     bank_filter: String,
     bank_selected: Option<String>,
+    bank_page: u32,
+    bank_pages: u32,
+    bank_filtered: u32,
+    bank_last_query: String,
+    bank_last_kind: String,
+    bank_checked: std::collections::BTreeSet<String>,
+    bank_editing: bool,
+    bank_edit_answer: String,
+    bank_edit_stem: String,
+    bank_edit_options: String,
+    bank_edit_explanation: String,
+    bank_edit_mnemonic: String,
+    bank_edit_error: String,
+    bank_confirm_delete: Option<String>,
+    bank_confirm_bulk: bool,
+    bank_saving: bool,
+    storage: Option<Value>,
     wlks_status: Option<WlksStatus>,
     wlks_question: Option<FlatQuestion>,
     wlks_guide: Option<WlksGuide>,
@@ -295,6 +315,23 @@ impl TtlxApp {
             questions_stats: QuestionsStats::default(),
             bank_filter: "all".into(),
             bank_selected: None,
+            bank_page: 1,
+            bank_pages: 1,
+            bank_filtered: 0,
+            bank_last_query: String::new(),
+            bank_last_kind: "all".into(),
+            bank_checked: std::collections::BTreeSet::new(),
+            bank_editing: false,
+            bank_edit_answer: String::new(),
+            bank_edit_stem: String::new(),
+            bank_edit_options: String::new(),
+            bank_edit_explanation: String::new(),
+            bank_edit_mnemonic: String::new(),
+            bank_edit_error: String::new(),
+            bank_confirm_delete: None,
+            bank_confirm_bulk: false,
+            bank_saving: false,
+            storage: None,
             wlks_status: None,
             wlks_question: None,
             wlks_guide: None,
@@ -416,7 +453,7 @@ impl TtlxApp {
         self.send("status", json!({}), Pending::Status);
         self.send("get_config", json!({}), Pending::Config);
         self.send("get_bank", json!({}), Pending::Bank);
-        self.send("get_questions", json!({}), Pending::Questions);
+        self.send("get_questions", json!({"page": 1, "page_size": 100}), Pending::Questions);
         self.send("list_runs", json!({"limit": 30}), Pending::Runs);
         self.last_refresh = Instant::now();
         self.last_runs_refresh = Instant::now();
@@ -624,6 +661,19 @@ impl TtlxApp {
                 self.push_log(LogLevel::Error, format!("生成报告失败：{}", msg));
                 self.toast(ToastKind::Error, msg);
             }
+            Some(Pending::QuestionUpdate) => {
+                self.bank_saving = false;
+                self.bank_edit_error = msg.clone();
+                self.push_log(LogLevel::Warn, format!("题库保存失败：{}", msg));
+                self.toast(ToastKind::Error, msg);
+            }
+            Some(Pending::QuestionsDelete) => {
+                self.bank_saving = false;
+                self.bank_confirm_delete = None;
+                self.bank_confirm_bulk = false;
+                self.push_log(LogLevel::Error, format!("题库删除失败：{}", msg));
+                self.toast(ToastKind::Error, msg);
+            }
             Some(Pending::CodecOpen) => {
                 self.codec_busy = false;
                 self.codec_error = msg.clone();
@@ -745,7 +795,7 @@ impl TtlxApp {
                     self.bank_q = 0;
                 }
                 self.send("get_bank", json!({}), Pending::Bank);
-                self.send("get_questions", json!({}), Pending::Questions);
+                self.bank_request();
                 self.toast(ToastKind::Success, "题库已从历史练习记录重建");
                 self.push_log(LogLevel::Success, "题库重建完成");
                 self.refresh_status();
@@ -785,12 +835,53 @@ impl TtlxApp {
                 if let Ok(res) = serde_json::from_value::<FlatQuestionsResponse>(data) {
                     self.questions = res.items;
                     self.questions_stats = res.stats;
+                    self.bank_page = res.page.max(1);
+                    self.bank_pages = res.pages.max(1);
+                    self.bank_filtered = if res.total > 0 { res.total } else { self.questions_stats.total };
                     if self.bank_selected.as_ref().map(|id| !self.questions.iter().any(|q| &q.id == id)).unwrap_or(true) {
                         self.bank_selected = self.questions.first().map(|q| q.id.clone());
                     }
+                    // Drop checked ids that are no longer on the current page.
+                    let visible: std::collections::BTreeSet<String> = self.questions.iter().map(|q| q.id.clone()).collect();
+                    self.bank_checked.retain(|id| visible.contains(id));
                     // Collected practical questions stay in the bank; the workspace only shows
                     // a question that was actually read from the running WLKS client.
                 }
+            }
+            Pending::QuestionUpdate => {
+                self.bank_saving = false;
+                if let Ok(res) = serde_json::from_value::<QuestionUpdateResponse>(data) {
+                    self.questions_stats = res.stats;
+                    if res.ok {
+                        self.bank_editing = false;
+                        self.bank_edit_error.clear();
+                        if let Some(q) = res.question {
+                            if let Some(slot) = self.questions.iter_mut().find(|x| x.id == q.id) {
+                                *slot = q;
+                            }
+                        }
+                        self.toast(ToastKind::Success, "题目已保存");
+                        self.push_log(LogLevel::Success, "题库修改已保存到 SQLite");
+                    }
+                }
+            }
+            Pending::QuestionsDelete => {
+                self.bank_saving = false;
+                if let Ok(res) = serde_json::from_value::<QuestionsDeleteResponse>(data) {
+                    self.questions_stats = res.stats;
+                    if res.ok {
+                        self.bank_checked.clear();
+                        self.bank_confirm_delete = None;
+                        self.bank_confirm_bulk = false;
+                        self.bank_editing = false;
+                        self.toast(ToastKind::Success, format!("已删除 {} 道题", res.deleted));
+                        self.push_log(LogLevel::Info, format!("已从题库删除 {} 道题", res.deleted));
+                        self.bank_request();
+                    }
+                }
+            }
+            Pending::StorageInfo => {
+                self.storage = Some(data);
             }
             Pending::WlksStatus => {
                 if let Ok(st) = serde_json::from_value::<WlksStatus>(data) {
@@ -841,7 +932,7 @@ impl TtlxApp {
                         } else {
                             self.toast(ToastKind::Success, format!("已读取并收集当前题目（{} 项任务）", tasks));
                         }
-                        self.send("get_questions", json!({}), Pending::Questions);
+                        self.bank_request();
                         self.send("wlks_status", json!({}), Pending::WlksStatus);
                         if self.wlks_one_click {
                             self.wlks_solve_begin();
@@ -1127,7 +1218,7 @@ impl TtlxApp {
                 // AI-solved questions are persisted to the local bank by the
                 // Python agent. Reload it immediately so the bank page reflects
                 // new entries without restarting the desktop app.
-                self.send("get_questions", json!({}), Pending::Questions);
+                self.bank_request();
             }
             "stage" => {
                 let stage = data["stage"].as_str().unwrap_or("");
@@ -1531,6 +1622,76 @@ impl TtlxApp {
         self.wlks_report_path = None;
         self.wlks_report_markdown.clear();
         self.send("wlks_read_question", json!({}), Pending::WlksRead);
+    }
+
+    /// Request one page of the question bank from the SQLite backend.
+    fn bank_request(&mut self) {
+        let page = self.bank_page.max(1);
+        let query = self.bank_search.trim().to_string();
+        let kind = if self.bank_filter == "all" { "all".to_string() } else { self.bank_filter.clone() };
+        self.bank_last_query = query.clone();
+        self.bank_last_kind = kind.clone();
+        self.send(
+            "get_questions",
+            json!({"query": query, "kind": kind, "page": page, "page_size": 100}),
+            Pending::Questions,
+        );
+    }
+
+    /// Reload the bank keeping the current filter/page.
+    fn bank_reload(&mut self) {
+        self.bank_request();
+    }
+
+    fn bank_begin_edit(&mut self, q: &FlatQuestion) {
+        self.bank_editing = true;
+        self.bank_edit_error.clear();
+        self.bank_edit_answer = q.answer.clone();
+        self.bank_edit_stem = if q.kind == "mysql_practical" { q.title.clone() } else { q.stem.clone() };
+        self.bank_edit_options = q.options.join("\n");
+        self.bank_edit_explanation = q.explanation.clone();
+        self.bank_edit_mnemonic = q.mnemonic.clone();
+    }
+
+    fn bank_save_edit(&mut self, q: &FlatQuestion) {
+        if self.bank_saving {
+            return;
+        }
+        self.bank_edit_error.clear();
+        let mut patch = json!({
+            "stem": self.bank_edit_stem.trim(),
+            "title": self.bank_edit_stem.trim(),
+            "explanation": self.bank_edit_explanation.trim(),
+            "mnemonic": self.bank_edit_mnemonic.trim(),
+        });
+        if q.kind == "choice" {
+            let options: Vec<String> = self.bank_edit_options.lines().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            if options.len() < 2 {
+                self.bank_edit_error = "选项至少需要 2 项（每行一个选项）".into();
+                return;
+            }
+            patch["options"] = json!(options);
+            patch["answer"] = json!(self.bank_edit_answer.trim().to_uppercase());
+        }
+        self.bank_saving = true;
+        self.send("update_question", json!({"id": q.id, "patch": patch}), Pending::QuestionUpdate);
+    }
+
+    fn bank_delete_one(&mut self, qid: &str) {
+        if self.bank_saving {
+            return;
+        }
+        self.bank_saving = true;
+        self.send("delete_questions", json!({"ids": [qid]}), Pending::QuestionsDelete);
+    }
+
+    fn bank_delete_checked(&mut self) {
+        if self.bank_saving || self.bank_checked.is_empty() {
+            return;
+        }
+        self.bank_saving = true;
+        let ids: Vec<String> = self.bank_checked.iter().cloned().collect();
+        self.send("delete_questions", json!({"ids": ids}), Pending::QuestionsDelete);
     }
 
     /// Show a question collected earlier in this session's bank (review / offline study).

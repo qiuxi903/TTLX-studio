@@ -157,6 +157,26 @@ pub struct AgentStatus {
     pub edge_guard: EdgeGuardStatus,
     #[serde(default)]
     pub clients: ClientFlags,
+    #[serde(default)]
+    pub storage: StorageStatus,
+}
+
+#[derive(Deserialize, Clone, Default, Debug)]
+pub struct StorageStatus {
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub exists: bool,
+    #[serde(default)]
+    pub schema_version: Option<String>,
+    #[serde(default)]
+    pub migrated_at: Option<String>,
+    #[serde(default)]
+    pub backups: u32,
+    #[serde(default)]
+    pub bytes: u64,
 }
 
 #[derive(Deserialize, Clone, Default, Debug)]
@@ -391,6 +411,36 @@ pub struct FlatQuestionsResponse {
     pub items: Vec<FlatQuestion>,
     #[serde(default)]
     pub stats: QuestionsStats,
+    #[serde(default)]
+    pub total: u32,
+    #[serde(default)]
+    pub page: u32,
+    #[serde(default)]
+    pub page_size: u32,
+    #[serde(default)]
+    pub pages: u32,
+    #[serde(default)]
+    pub filtered: u32,
+}
+
+#[derive(Deserialize, Clone, Default, Debug)]
+pub struct QuestionUpdateResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub question: Option<FlatQuestion>,
+    #[serde(default)]
+    pub stats: QuestionsStats,
+}
+
+#[derive(Deserialize, Clone, Default, Debug)]
+pub struct QuestionsDeleteResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub deleted: u32,
+    #[serde(default)]
+    pub stats: QuestionsStats,
 }
 
 #[derive(Deserialize, Clone, Default, Debug)]
@@ -407,6 +457,8 @@ pub struct QuestionsStats {
     pub explained: u32,
     #[serde(default)]
     pub unique_stems: u32,
+    #[serde(default)]
+    pub ai_learned: u32,
 }
 
 #[derive(Deserialize, Clone, Default, Debug)]

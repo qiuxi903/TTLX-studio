@@ -2,6 +2,37 @@
 
 本项目遵循语义化版本。
 
+## [1.5.0] - 2026-12-30
+
+### 新增
+
+- **SQLite 单文件存储（`data\ttlx.db`）**：统一题库、旧试卷库、AI 缓存与运行索引全部迁入 SQLite；启用 WAL、显式事务和 `PRAGMA user_version` 结构版本，单条新增 / 修改 / 删除只写一行，不再整文件重写 JSON。
+- **旧 JSON 自动迁移**：首次启动检测到旧的 `questions.json / bank.json / ai_cache.json` 时，先把它们原样复制到 `data\backup-json-pre-sqlite-<时间>\`，再在单个事务里导入并逐项校验数量；校验失败自动回滚。原 JSON 文件**不删除、不改写**，作为只读备份保留，由用户确认无误后手动删除。迁移只执行一次（`meta.legacy_json_migrated`），重复启动幂等。
+- **AI 缓存合并去重**：带题干与选项的缓存记录合并进题库（按规范化 `stem_key + 正确选项` 匹配，只补空字段、不覆盖已有内容）；无法归属的历史缓存保留在 `ai_cache` 表兜底。`ai_cache.json` 不再写入。
+- **题库页内编辑 / 删除 / 批量操作**：题库页新增服务端搜索（题干、选项、解析、来源、数据库名）、类型筛选、分页（每页 100 题）、每页全选 / 复选、单题「编辑」（题干、选项、答案字母、解析、口诀；MySQL 题可改标题与任务）、单题「删除」与「删除所选」，删除前有二次确认；修改即时落库。
+- **CLI 题库管理**：`python -S -m ttlx_agent questions` 支持 `--search / --kind / --page / --page-size / --show ID / --edit ID JSON / --delete ID... / --delete-query 关键词 --yes / --export 文件 / --import 文件 [--replace]`。
+- **备份与恢复**：新增 `storage`、`backup`、`backups`、`restore` 命令；首次迁移与每日首次启动自动备份到 `data\backups\ttlx-<时间>.db`（保留最近 10 份）；恢复前自动生成 `pre-restore` 安全快照。桥命令新增 `update_question`、`delete_questions`、`export_questions`、`import_questions`、`storage_info`、`backup_storage`、`list_backups`、`restore_storage`。
+- **关于页存储信息**：显示 SQLite 引擎、schema 版本、数据库文件路径与大小、备份数量、JSON 迁移时间，并新增 v1.5.0 更新记录。
+
+### 改进
+
+- **查询与统计下推 SQL**：题库分页、类型筛选、关键词搜索（小写 `search_text` 列 + `LIKE`，2 字中文词也可命中）、`stats()` 统计全部由 SQLite 执行；编辑题干 / 解析后立即更新搜索列。
+- **大批量导入**：`import_questions` 在单个事务里批量写入；2 万道合成题插入约 2.4 秒、搜索约 0.18 秒、单条更新 / 删除约 1 毫秒（实测，旧方案整文件重写会随题量线性变慢）。
+- **数据保真**：迁移前后逐题逐字段比对 0 差异；题库记录原有字段与顺序、MySQL 的 `tasks / mysql_answer / guide_available` 等全部保留。
+
+### 修复
+
+- **静默丢题库风险**：旧实现 `QuestionStore.load()` 解析失败时静默清空列表，下一次保存就会覆盖原文件；现在改为事务写入，迁移前先备份并校验，损坏的旧 JSON 原样保留并报告错误，不会覆盖。
+- **AI 缓存与题库双份数据不一致**：缓存不再是独立的事实来源，已合并进题库；剩余兼容表只存无法归属的旧记录。
+
+### 验证
+
+- Python 全量：**97 passed, 3 skipped**（新增 `tests/test_storage_sqlite.py` 8 项：迁移保真与幂等、损坏 JSON 不覆盖原文件、CRUD 与批量删除、搜索分页与通配符转义、AI 缓存合并 / 遗留缓存、备份恢复往返、2 万题性能）。跳过项同前：2 个需 32 位 PowerShell / `TTLX.Model.dll`，1 个需 6033 练习 MySQL。
+- 测试实例数据副本演练：649 题（641 单选 + 8 MySQL，252 条 AI 学习）、386 条索引、6 份试卷、3 条冲突全部一致，逐字段 0 差异；数据库主文件约 1.8 MB；重复迁移返回已迁移；原 JSON 4 个文件保持原样。
+- Rust `cargo build --release` 成功（28 条既有告警）；exe 4,874,240 字节，SHA-256 `82af3a4c3a7f96fd4f540d18ceac50431f02e729668de376871232f6f298c3fd`。
+
+[1.5.0]: https://github.com/qiuxi903/TTLX-studio/releases/tag/v1.5.0
+
 ## [1.4.0] - 2026-12-30
 
 ### 新增

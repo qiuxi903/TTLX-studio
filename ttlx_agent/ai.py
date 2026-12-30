@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from .normalize import norm, option_body, stem_key
-from .paths import ai_cache_file
+from .paths import ai_cache_file, data_dir
+from .storage import Database, db_path
 
 
 class AIError(RuntimeError):
@@ -283,19 +284,93 @@ def build_messages(stem: str, options: list[str]) -> list[dict[str, str]]:
 
 
 class AICache:
-    def __init__(self, path: Path | None = None):
+    """Durable AI answer cache backed by SQLite (``ai_cache`` table).
+
+    v1.5.0+ merges cache entries into the question bank whenever they carry a
+    stem + options; the ``ai_cache`` table only keeps records that cannot be
+    attached to a question (legacy/malformed entries).  ``data`` remains a
+    dict-like compatibility view of those rows.
+    """
+
+    def __init__(self, path: Path | None = None, *, db: Database | None = None):
         self.path = Path(path) if path else ai_cache_file()
-        self.data: dict[str, Any] = {}
-        if self.path.exists():
+        if db is not None:
+            self.db = db
+        else:
+            target = self.path if self.path.suffix.lower() in (".db", ".sqlite", ".sqlite3") else self.path.with_name("ttlx.db")
+            self.db = Database(target)
+        self.db.connect()
+        self._memory: dict[str, Any] = {}
+        # Load a legacy JSON file into the table only when the database has
+        # NOT already been migrated from JSON (migrate_legacy_json merges
+        # cache entries into questions and keeps only un-attachable leftovers).
+        # Re-importing after migration would duplicate every cached answer.
+        try:
+            migrated = self.db.get_meta("legacy_json_migrated")
+        except Exception:
+            migrated = None
+        if not migrated and self.path.suffix.lower() == ".json" and self.path.is_file():
+            self._import_legacy_file()
+
+    def _import_legacy_file(self) -> None:
+        try:
+            obj = json.loads(self.path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            return
+        if not isinstance(obj, dict):
+            return
+        now = datetime.now().isoformat(timespec="seconds")
+        with self.db.tx() as conn:
+            for key, rec in obj.items():
+                if not isinstance(rec, dict):
+                    continue
+                exists = conn.execute("SELECT 1 FROM ai_cache WHERE cache_key=?", (str(key),)).fetchone()
+                if exists:
+                    continue
+                conn.execute(
+                    "INSERT INTO ai_cache(cache_key, data_json, updated_at) VALUES (?,?,?)",
+                    (str(key), json.dumps(rec, ensure_ascii=False), now),
+                )
+
+    @property
+    def data(self) -> dict[str, Any]:
+        with self.db.read() as conn:
+            rows = conn.execute("SELECT cache_key, data_json FROM ai_cache ORDER BY rowid ASC").fetchall()
+        out: dict[str, Any] = {}
+        for r in rows:
             try:
-                obj = json.loads(self.path.read_text(encoding="utf-8"))
-                if isinstance(obj, dict):
-                    self.data = obj
+                out[str(r["cache_key"])] = json.loads(r["data_json"])
             except Exception:
-                self.data = {}
+                continue
+        return out
+
+    @data.setter
+    def data(self, value: dict[str, Any]) -> None:
+        if not isinstance(value, dict):
+            return
+        self.replace_all(value)
+
+    def replace_all(self, mapping: dict[str, Any]) -> None:
+        now = datetime.now().isoformat(timespec="seconds")
+        with self.db.tx() as conn:
+            conn.execute("DELETE FROM ai_cache")
+            for key, rec in mapping.items():
+                if not isinstance(rec, dict):
+                    continue
+                conn.execute(
+                    "INSERT OR REPLACE INTO ai_cache(cache_key, data_json, updated_at) VALUES (?,?,?)",
+                    (str(key), json.dumps(rec, ensure_ascii=False), now),
+                )
 
     def get(self, key: str, options: list[str]) -> dict[str, Any] | None:
-        rec = self.data.get(key)
+        with self.db.read() as conn:
+            row = conn.execute("SELECT data_json FROM ai_cache WHERE cache_key=?", (str(key),)).fetchone()
+        if not row:
+            return None
+        try:
+            rec = json.loads(row["data_json"])
+        except Exception:
+            return None
         if not isinstance(rec, dict):
             return None
         target = norm(rec.get("pick"))
@@ -311,14 +386,25 @@ class AICache:
         return None
 
     def put(self, key: str, rec: dict[str, Any]) -> None:
-        self.data[key] = rec
+        self._memory[str(key)] = rec
         self.save()
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(self.path)
+        """Persist ``_memory`` entries into SQLite (row-level upsert)."""
+        if not self._memory:
+            return
+        now = datetime.now().isoformat(timespec="seconds")
+        with self.db.tx() as conn:
+            for key, rec in self._memory.items():
+                conn.execute(
+                    "INSERT INTO ai_cache(cache_key, data_json, updated_at) VALUES (?,?,?) "
+                    "ON CONFLICT(cache_key) DO UPDATE SET data_json=excluded.data_json, updated_at=excluded.updated_at",
+                    (str(key), json.dumps(rec, ensure_ascii=False), now),
+                )
+        self._memory.clear()
+
+    def close(self) -> None:
+        self.db.close()
 
 
 def solve_question(

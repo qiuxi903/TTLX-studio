@@ -611,6 +611,15 @@ impl TtlxApp {
                     l_info_row(ui, "客户端安装目录", if st.client.install_dir.is_empty() { "—" } else { &st.client.install_dir }, TEXT_SOFT);
                     l_info_row(ui, "答题落盘目录", if st.client.answer_root.is_empty() { "—" } else { &st.client.answer_root }, TEXT_SOFT);
                     l_info_row(ui, "32 位落盘解码", if st.saved_reader.available { "可用（TTLX.Model.dll）" } else { &st.saved_reader.message }, if st.saved_reader.available { GREEN } else { AMBER });
+                    if st.storage.engine == "sqlite" {
+                        l_info_row(ui, "数据存储", &format!("SQLite · schema v{} · {:.1} KB · {} 个备份", st.storage.schema_version.as_deref().unwrap_or("—"), st.storage.bytes as f64 / 1024.0, st.storage.backups), GREEN);
+                        l_info_row(ui, "数据库文件", &st.storage.path, TEXT_SOFT);
+                        if let Some(m) = st.storage.migrated_at.as_deref() {
+                            if !m.is_empty() {
+                                l_info_row(ui, "JSON 迁移时间", m, MUTED);
+                            }
+                        }
+                    }
                     let ttlx_text = if self.client_flags.ttlx_running { format!("运行中 · PID {}", self.client_flags.ttlx_pid) } else { "未运行".to_string() };
                     let wlks_text = if self.client_flags.wlks_running { format!("运行中 · PID {}", self.client_flags.wlks_pid) } else { "未运行".to_string() };
                     l_info_row(ui, "天天乐学客户端", &ttlx_text, if self.client_flags.ttlx_running { GREEN } else { MUTED });
@@ -635,7 +644,13 @@ impl TtlxApp {
                     });
                 });
                 ui.add_space(8.0);
-                let releases: [(&str, &str, &[&str]); 5] = [
+                let releases: [(&str, &str, &[&str]); 6] = [
+                    ("v1.5.0", "2026-12-30", &[
+                        "存储从整文件 JSON 升级为 SQLite 单文件 data/ttlx.db：事务写入、索引、分页与搜索",
+                        "旧 JSON 自动备份到 data/backup-json-pre-sqlite-<时间> 后迁移，原文件保留为只读备份",
+                        "AI 缓存合并去重进题库；新增数据库自动备份与恢复命令",
+                        "题库页支持搜索分页、编辑题目、单题删除、全选批量删除；CLI 支持 questions --edit/--delete/--export/--import",
+                    ]),
                     ("v1.4.0", "2026-12-29", &[
                         "顶栏分别显示「天天乐学」与「WLKS」运行状态，启动哪个显示哪个",
                         "MySQL 实操页改为左题目 / 右答案双栏，题目说明与任务按题号分区卡片展示",
