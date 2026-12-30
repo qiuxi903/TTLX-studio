@@ -116,14 +116,16 @@ impl TtlxApp {
         });
         ui.add_space(12.0);
 
-        // ---------------- summary cards ----------------
-        l_columns(ui, 4, |cols| {
-            l_stat_card(&mut cols[0], "累计调用", &stats.calls.to_string(), &format!("成功 {} · 失败 {} · 今日 {}", stats.ok, stats.errors, stats.today_calls), ACCENT);
-            l_stat_card(&mut cols[1], "累计 Token", &fmt_tokens(stats.total_tokens), &format!("输入 {} · 输出 {}", fmt_tokens(stats.prompt_tokens), fmt_tokens(stats.completion_tokens)), CYAN);
-            l_stat_card(&mut cols[2], "平均耗时", &fmt_ms(stats.avg_latency_ms), &format!("累计 {} · 思考 {} tokens", fmt_ms(stats.latency_ms), fmt_tokens(stats.reasoning_tokens)), VIOLET);
-            l_stat_card(&mut cols[3], "估算费用", &fmt_cost(stats.cost), &if stats.cost > 0.0 { format!("今日 {} · 按站点单价", fmt_cost(stats.today_cost)) } else { "未填写模型单价时不估算".into() }, AMBER);
-        });
-        ui.add_space(12.0);
+        // ---------------- summary cards (not needed on the settings tab) ----------------
+        if self.ai_tab != 1 {
+            l_columns(ui, 4, |cols| {
+                l_stat_card(&mut cols[0], "累计调用", &stats.calls.to_string(), &format!("成功 {} · 失败 {} · 今日 {}", stats.ok, stats.errors, stats.today_calls), ACCENT);
+                l_stat_card(&mut cols[1], "累计 Token", &fmt_tokens(stats.total_tokens), &format!("输入 {} · 输出 {}", fmt_tokens(stats.prompt_tokens), fmt_tokens(stats.completion_tokens)), CYAN);
+                l_stat_card(&mut cols[2], "平均耗时", &fmt_ms(stats.avg_latency_ms), &format!("累计 {} · 思考 {} tokens", fmt_ms(stats.latency_ms), fmt_tokens(stats.reasoning_tokens)), VIOLET);
+                l_stat_card(&mut cols[3], "估算费用", &fmt_cost(stats.cost), &if stats.cost > 0.0 { format!("今日 {} · 按站点单价", fmt_cost(stats.today_cost)) } else { "未填写模型单价时不估算".into() }, AMBER);
+            });
+            ui.add_space(10.0);
+        }
 
         // ---------------- section tabs ----------------
         let current = match self.ai_tab {
@@ -266,9 +268,8 @@ impl TtlxApp {
         });
     }
 
-    /// Tab 2: sites on the left, site settings + API keys in the middle and models on the
-    /// right. Wide windows use three columns so the whole manager fits without a long
-    /// page scroll; narrow windows fall back to the stacked two-column layout.
+    /// Tab 2: sites on the left, then a settings card followed by API Key and model cards.
+    /// Section cards keep the page structured at any width; no bare columns stretched apart.
     fn render_ai_manage(&mut self, ui: &mut egui::Ui, ai_cfg: &AiConfig) {
         l_panel(18.0).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -303,54 +304,34 @@ impl TtlxApp {
             let site = ai_cfg.sites.iter().find(|s| s.id == self.ai_site_sel).cloned();
 
             if !(self.ai_creating_site || editing_existing) {
-                l_split(ui, 220.0, 16.0, |left, right| {
-                    self.ai_render_site_list(left, ai_cfg);
+                l_split(ui, 236.0, 16.0, |left, right| {
+                    l_section(14.0).show(left, |ui| {
+                        self.ai_render_site_list(ui, ai_cfg);
+                    });
                     l_empty_state(right, "☝", "选择左侧站点开始编辑", "也可以点击右上角「新建站点」。", ACCENT);
                 });
-            } else if ui.available_width() >= 1500.0 {
-                // Very wide windows: sites | settings | API keys | models, all visible at once.
-                l_split(ui, 220.0, 16.0, |left, rest| {
-                    self.ai_render_site_list(left, ai_cfg);
-                    l_split(rest, 380.0, 16.0, |mid, rest2| {
-                        self.ai_render_site_editor(mid, ai_cfg, site.as_ref());
-                        l_split(rest2, 380.0, 16.0, |keys, models| {
-                            if let Some(s) = site.as_ref() {
-                                self.ai_render_keys(keys, s);
-                                self.ai_render_models(models, s);
-                            }
-                        });
-                    });
+                return;
+            }
+
+            l_split(ui, 236.0, 16.0, |left, right| {
+                l_section(14.0).show(left, |ui| {
+                    self.ai_render_site_list(ui, ai_cfg);
                 });
-            } else if ui.available_width() >= 940.0 {
-                let mid_w = (ui.available_width() * 0.37).clamp(400.0, 540.0);
-                l_split(ui, 220.0, 16.0, |left, rest| {
-                    self.ai_render_site_list(left, ai_cfg);
-                    l_split(rest, mid_w, 16.0, |mid, far| {
-                        self.ai_render_site_editor(mid, ai_cfg, site.as_ref());
-                        if let Some(s) = site.as_ref() {
-                            mid.add_space(12.0);
-                            mid.separator();
-                            mid.add_space(10.0);
-                            self.ai_render_keys(mid, s);
-                            self.ai_render_models(far, s);
-                        }
-                    });
-                });
-            } else {
-                l_split(ui, 200.0, 16.0, |left, right| {
-                    self.ai_render_site_list(left, ai_cfg);
-                    self.ai_render_site_editor(right, ai_cfg, site.as_ref());
-                    if let Some(s) = site.as_ref() {
-                        right.add_space(12.0);
-                        right.separator();
-                        right.add_space(10.0);
+                self.ai_render_settings(right, ai_cfg, site.as_ref());
+                if let Some(s) = site.as_ref() {
+                    right.add_space(12.0);
+                    if right.available_width() >= 640.0 {
                         l_columns(right, 2, |cols| {
                             self.ai_render_keys(&mut cols[0], s);
                             self.ai_render_models(&mut cols[1], s);
                         });
+                    } else {
+                        self.ai_render_keys(right, s);
+                        right.add_space(12.0);
+                        self.ai_render_models(right, s);
                     }
-                });
-            }
+                }
+            });
 
             if !self.ai_manage_msg.is_empty() {
                 ui.add_space(8.0);
@@ -360,14 +341,19 @@ impl TtlxApp {
     }
 
     fn ai_render_site_list(&mut self, ui: &mut egui::Ui, ai_cfg: &AiConfig) {
-        ui.label(RichText::new("站点列表").size(11.6).strong().color(FAINT));
-        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("站点列表").size(12.0).strong().color(MUTED));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(format!("{}", ai_cfg.sites.len())).size(11.0).color(FAINT));
+            });
+        });
+        ui.add_space(8.0);
         for site in &ai_cfg.sites {
             let selected = self.ai_site_sel == site.id;
             let is_active = ai_cfg.active_site == site.id;
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 58.0), Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            let bg = if selected { ACCENT_SOFT } else if resp.hovered() { Color32::from_rgb(246, 248, 252) } else { Color32::from_rgb(250, 251, 253) };
+            let bg = if selected { ACCENT_SOFT } else if resp.hovered() { Color32::WHITE } else { Color32::from_rgb(244, 246, 250) };
             ui.painter().rect_filled(rect, egui::Rounding::same(10.0), bg);
             ui.painter().rect_stroke(rect, egui::Rounding::same(10.0), Stroke::new(if selected { 1.2_f32 } else { 1.0_f32 }, if selected { ACCENT } else { BORDER }));
             let dot_color = if is_active { ACCENT } else { Color32::from_rgb(196, 203, 214) };
@@ -403,244 +389,315 @@ impl TtlxApp {
         }
     }
 
-    fn ai_render_site_editor(&mut self, ui: &mut egui::Ui, ai_cfg: &AiConfig, site: Option<&AiSite>) {
+    fn ai_render_settings(&mut self, ui: &mut egui::Ui, ai_cfg: &AiConfig, site: Option<&AiSite>) {
         let is_active_site = site.map(|s| s.id == ai_cfg.active_site).unwrap_or(false);
-        let form_w = ui.available_width();
-        let field_w = (form_w - 100.0).clamp(180.0, 440.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(if self.ai_creating_site { "新建站点" } else { "站点设置" }).size(13.4).strong().color(TEXT));
-            if self.ai_creating_site {
-                chip(ui, "未保存", AMBER);
-            } else if is_active_site {
-                chip(ui, "当前启用站点", GREEN);
-            }
-        });
-        ui.add_space(8.0);
-        egui::Grid::new("ai_site_edit_grid").num_columns(2).spacing([14.0, 11.0]).show(ui, |ui| {
-            ui.label(RichText::new("站点名称").size(12.2).color(MUTED));
-            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_site_name)).hint_text("例如 DeepSeek 官方 / 备用中转").desired_width(field_w));
-            ui.end_row();
-            ui.label(RichText::new("服务商").size(12.2).color(MUTED));
-            egui::ComboBox::from_id_source("ai_site_provider_cb")
-                .selected_text(RichText::new(ai_provider_label(&self.ai_site_provider)).color(TEXT))
-                .width(220.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.ai_site_provider, "deepseek".to_string(), "DeepSeek");
-                    ui.selectable_value(&mut self.ai_site_provider, "openai".to_string(), "OpenAI");
-                    ui.selectable_value(&mut self.ai_site_provider, "ollama".to_string(), "Ollama 本地");
-                    ui.selectable_value(&mut self.ai_site_provider, "custom".to_string(), "OpenAI 兼容 / 自定义");
-                });
-            ui.end_row();
-            ui.label(RichText::new("接口地址").size(12.2).color(MUTED));
-            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_site_base_url)).hint_text("https://api.deepseek.com/v1").desired_width(field_w));
-            ui.end_row();
-            ui.label(RichText::new("温度 / 超时").size(12.2).color(MUTED));
+        l_section(14.0).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.add(egui::DragValue::new(&mut self.ai_site_temperature).range(0.0..=2.0).speed(0.05));
-                ui.label(RichText::new("温度").size(11.4).color(FAINT));
-                ui.add_space(8.0);
-                ui.add(egui::DragValue::new(&mut self.ai_site_timeout).range(5.0..=600.0).speed(1.0));
-                ui.label(RichText::new("秒").size(11.4).color(FAINT));
+                ui.label(RichText::new("站点设置").size(13.2).strong().color(TEXT));
+                if self.ai_creating_site {
+                    chip(ui, "未保存", AMBER);
+                } else if is_active_site {
+                    chip(ui, "当前启用站点", GREEN);
+                }
+                if !self.ai_creating_site && ai_cfg.sites.len() > 1 {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.ai_confirm_delete_site.as_deref() == Some(self.ai_site_sel.as_str()) {
+                            if l_danger_btn(ui, "确认删除", 88.0).clicked() {
+                                self.send("ai_site_delete", json!({"site_id": self.ai_site_sel}), Pending::AiSiteDelete);
+                            }
+                            if l_secondary_btn(ui, "取消", 60.0).clicked() {
+                                self.ai_confirm_delete_site = None;
+                            }
+                        } else if l_secondary_btn(ui, "删除站点", 86.0).clicked() {
+                            self.ai_confirm_delete_site = Some(self.ai_site_sel.clone());
+                        }
+                    });
+                }
+            });
+            ui.add_space(10.0);
+
+            let w = ui.available_width();
+            if w >= 1180.0 {
+                // Wide: name / provider / endpoint share one row so the settings card stays short.
+                let name_w = 280.0;
+                let url_w = (w - name_w - 200.0 - 36.0 - 40.0).clamp(300.0, 640.0);
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("站点名称").size(11.8).color(MUTED));
+                        ui.add_space(4.0);
+                        ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_site_name)).hint_text("例如 DeepSeek 官方 / 备用中转").desired_width(name_w));
+                    });
+                    ui.add_space(18.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("服务商").size(11.8).color(MUTED));
+                        ui.add_space(4.0);
+                        egui::ComboBox::from_id_source("ai_site_provider_cb")
+                            .selected_text(RichText::new(ai_provider_label(&self.ai_site_provider)).color(TEXT))
+                            .width(200.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.ai_site_provider, "deepseek".to_string(), "DeepSeek");
+                                ui.selectable_value(&mut self.ai_site_provider, "openai".to_string(), "OpenAI");
+                                ui.selectable_value(&mut self.ai_site_provider, "ollama".to_string(), "Ollama 本地");
+                                ui.selectable_value(&mut self.ai_site_provider, "custom".to_string(), "OpenAI 兼容 / 自定义");
+                            });
+                    });
+                    ui.add_space(18.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("接口地址").size(11.8).color(MUTED));
+                        ui.add_space(4.0);
+                        ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_site_base_url)).hint_text("https://api.deepseek.com/v1").desired_width(url_w));
+                    });
+                });
+            } else if w >= 560.0 {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("站点名称").size(11.8).color(MUTED));
+                        ui.add_space(4.0);
+                        ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_site_name)).hint_text("例如 DeepSeek 官方 / 备用中转").desired_width(((w - 20.0) * 0.5).clamp(180.0, 320.0)));
+                    });
+                    ui.add_space(20.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("服务商").size(11.8).color(MUTED));
+                        ui.add_space(4.0);
+                        egui::ComboBox::from_id_source("ai_site_provider_cb")
+                            .selected_text(RichText::new(ai_provider_label(&self.ai_site_provider)).color(TEXT))
+                            .width(220.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.ai_site_provider, "deepseek".to_string(), "DeepSeek");
+                                ui.selectable_value(&mut self.ai_site_provider, "openai".to_string(), "OpenAI");
+                                ui.selectable_value(&mut self.ai_site_provider, "ollama".to_string(), "Ollama 本地");
+                                ui.selectable_value(&mut self.ai_site_provider, "custom".to_string(), "OpenAI 兼容 / 自定义");
+                            });
+                    });
+                });
                 ui.add_space(10.0);
+                ui.label(RichText::new("接口地址").size(11.8).color(MUTED));
+                ui.add_space(4.0);
+                ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_site_base_url)).hint_text("https://api.deepseek.com/v1").desired_width(w.min(620.0)));
+            } else {
+                ui.label(RichText::new("站点名称").size(11.8).color(MUTED));
+                ui.add_space(4.0);
+                ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_site_name)).hint_text("例如 DeepSeek 官方 / 备用中转").desired_width(w));
+                ui.add_space(8.0);
+                ui.label(RichText::new("服务商").size(11.8).color(MUTED));
+                ui.add_space(4.0);
+                egui::ComboBox::from_id_source("ai_site_provider_cb")
+                    .selected_text(RichText::new(ai_provider_label(&self.ai_site_provider)).color(TEXT))
+                    .width(w.min(260.0))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.ai_site_provider, "deepseek".to_string(), "DeepSeek");
+                        ui.selectable_value(&mut self.ai_site_provider, "openai".to_string(), "OpenAI");
+                        ui.selectable_value(&mut self.ai_site_provider, "ollama".to_string(), "Ollama 本地");
+                        ui.selectable_value(&mut self.ai_site_provider, "custom".to_string(), "OpenAI 兼容 / 自定义");
+                    });
+                ui.add_space(8.0);
+                ui.label(RichText::new("接口地址").size(11.8).color(MUTED));
+                ui.add_space(4.0);
+                ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_site_base_url)).hint_text("https://api.deepseek.com/v1").desired_width(w));
+            }
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("温度").size(11.8).color(MUTED));
+                ui.add(egui::DragValue::new(&mut self.ai_site_temperature).range(0.0..=2.0).speed(0.05));
+                ui.add_space(10.0);
+                ui.label(RichText::new("超时").size(11.8).color(MUTED));
+                ui.add(egui::DragValue::new(&mut self.ai_site_timeout).range(5.0..=600.0).speed(1.0));
+                ui.label(RichText::new("秒").size(11.2).color(FAINT));
+                ui.add_space(12.0);
                 l_checkbox(ui, &mut self.ai_site_stream, "流式输出（显示思考过程）");
             });
-            ui.end_row();
-        });
-        ui.add_space(10.0);
-        ui.horizontal_wrapped(|ui| {
-            if l_primary_btn(ui, if self.ai_creating_site { "保存新站点" } else { "保存站点设置" }, ACCENT, 124.0).clicked() {
-                let mut site_json = json!({
-                    "name": self.ai_site_name.trim(),
-                    "provider": self.ai_site_provider,
-                    "base_url": self.ai_site_base_url.trim(),
-                    "temperature": self.ai_site_temperature,
-                    "timeout": self.ai_site_timeout,
-                    "stream": self.ai_site_stream,
-                });
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                if l_primary_btn(ui, if self.ai_creating_site { "保存新站点" } else { "保存站点设置" }, ACCENT, 124.0).clicked() {
+                    let mut site_json = json!({
+                        "name": self.ai_site_name.trim(),
+                        "provider": self.ai_site_provider,
+                        "base_url": self.ai_site_base_url.trim(),
+                        "temperature": self.ai_site_temperature,
+                        "timeout": self.ai_site_timeout,
+                        "stream": self.ai_site_stream,
+                    });
+                    if !self.ai_creating_site {
+                        site_json["id"] = json!(self.ai_site_sel);
+                    }
+                    self.ai_manage_msg.clear();
+                    self.send("ai_site_save", json!({"site": site_json}), Pending::AiSiteSave);
+                }
                 if !self.ai_creating_site {
-                    site_json["id"] = json!(self.ai_site_sel);
+                    if !is_active_site && l_secondary_btn(ui, "设为当前站点", 112.0).clicked() {
+                        self.send("ai_site_activate", json!({"site_id": self.ai_site_sel}), Pending::AiSiteActivate);
+                    }
+                    if l_secondary_btn(ui, "测试连接", 86.0).clicked() {
+                        self.ai_test_site_id = self.ai_site_sel.clone();
+                        self.test_ai();
+                    }
+                } else if l_secondary_btn(ui, "取消新建", 86.0).clicked() {
+                    self.ai_creating_site = false;
+                    self.ai_site_sel = ai_cfg.active_site.clone();
+                    self.ai_site_loaded.clear();
+                    self.populate_site_form(true);
                 }
-                self.ai_manage_msg.clear();
-                self.send("ai_site_save", json!({"site": site_json}), Pending::AiSiteSave);
-            }
-            if !self.ai_creating_site {
-                if is_active_site {
-                    chip(ui, "当前启用站点", GREEN);
-                } else if l_secondary_btn(ui, "设为当前站点", 112.0).clicked() {
-                    self.send("ai_site_activate", json!({"site_id": self.ai_site_sel}), Pending::AiSiteActivate);
-                }
-                if l_secondary_btn(ui, "测试连接", 86.0).clicked() {
-                    self.ai_test_site_id = self.ai_site_sel.clone();
-                    self.test_ai();
-                }
-                if ai_cfg.sites.len() > 1 {
-                    if self.ai_confirm_delete_site.as_deref() == Some(self.ai_site_sel.as_str()) {
-                        if l_danger_btn(ui, "确认删除", 88.0).clicked() {
-                            self.send("ai_site_delete", json!({"site_id": self.ai_site_sel}), Pending::AiSiteDelete);
-                        }
-                        if l_secondary_btn(ui, "取消", 60.0).clicked() {
-                            self.ai_confirm_delete_site = None;
-                        }
-                    } else if l_secondary_btn(ui, "删除站点", 86.0).clicked() {
-                        self.ai_confirm_delete_site = Some(self.ai_site_sel.clone());
+            });
+            if let Some(result) = &self.ai_test.clone() {
+                if self.ai_test_site_id == self.ai_site_sel || self.ai_test_site_id == ai_cfg.active_site {
+                    ui.add_space(8.0);
+                    if result["ok"].as_bool().unwrap_or(false) {
+                        tinted_frame(GREEN_SOFT, GREEN_SOFT_BORDER).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.add(egui::Label::new(RichText::new(format!("连接成功 · {} · {} ms · {} tokens · 首 token {} · 回复：{}", result["model"].as_str().unwrap_or(""), result["latency_ms"], result["total_tokens"].as_u64().unwrap_or(0), result["first_token_ms"].as_u64().map(fmt_ms).unwrap_or_else(|| "—".into()), result["reply"].as_str().unwrap_or(""))).size(12.0).color(GREEN)).wrap());
+                        });
+                    } else {
+                        tinted_frame(RED_SOFT, RED_SOFT_BORDER).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.add(egui::Label::new(RichText::new(format!("连接失败：{}", result["error"].as_str().unwrap_or("未知错误"))).size(12.0).color(RED)).wrap());
+                        });
                     }
                 }
-            } else if l_secondary_btn(ui, "取消新建", 86.0).clicked() {
-                self.ai_creating_site = false;
-                self.ai_site_sel = ai_cfg.active_site.clone();
-                self.ai_site_loaded.clear();
-                self.populate_site_form(true);
             }
         });
-        ui.add_space(10.0);
-        if let Some(result) = &self.ai_test.clone() {
-            if self.ai_test_site_id == self.ai_site_sel || self.ai_test_site_id == ai_cfg.active_site {
-                if result["ok"].as_bool().unwrap_or(false) {
-                    tinted_frame(GREEN_SOFT, GREEN_SOFT_BORDER).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.add(egui::Label::new(RichText::new(format!("连接成功 · {} · {} ms · {} tokens · 首 token {} · 回复：{}", result["model"].as_str().unwrap_or(""), result["latency_ms"], result["total_tokens"].as_u64().unwrap_or(0), result["first_token_ms"].as_u64().map(fmt_ms).unwrap_or_else(|| "—".into()), result["reply"].as_str().unwrap_or(""))).size(12.0).color(GREEN)).wrap());
-                    });
-                } else {
-                    tinted_frame(RED_SOFT, RED_SOFT_BORDER).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.add(egui::Label::new(RichText::new(format!("连接失败：{}", result["error"].as_str().unwrap_or("未知错误"))).size(12.0).color(RED)).wrap());
-                    });
-                }
-                ui.add_space(8.0);
-            }
-        }
     }
 
     fn ai_render_keys(&mut self, ui: &mut egui::Ui, site: &AiSite) {
-        let col_w = ui.available_width();
-        ui_heading(ui, "API Key", &format!("{} 个 · 仅保存在本机", site.keys.len()), CYAN);
-        for k in &site.keys {
-            let active_key = site.active_key == k.id || (site.active_key.is_empty() && site.keys.first().map(|x| x.id == k.id).unwrap_or(false));
-            egui::Frame::none()
-                .fill(if active_key { CYAN_SOFT } else { Color32::from_rgb(250, 251, 253) })
-                .rounding(egui::Rounding::same(10.0))
-                .inner_margin(egui::Margin::symmetric(12.0, 9.0))
-                .stroke(Stroke::new(1.0_f32, if active_key { CYAN_SOFT_BORDER } else { BORDER }))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let name = fit_text_width(ui, &k.name, 12.6, (ui.available_width() - 60.0).max(40.0));
-                        ui.label(RichText::new(name).size(12.6).strong().color(TEXT));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if active_key {
-                                chip(ui, "使用中", GREEN);
-                            }
-                        });
-                    });
-                    ui.add_space(3.0);
-                    ui.horizontal(|ui| {
-                        let hint = if k.api_key_set { format!("已保存 {}", k.api_key_hint) } else { "未设置密钥".into() };
-                        let avail = (ui.available_width() - 96.0).max(40.0);
-                        let hint = fit_text_width(ui, &hint, 11.2, avail);
-                        ui.label(RichText::new(hint).size(11.2).color(if k.api_key_set { MUTED } else { AMBER }));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if site.keys.len() > 1 {
-                                if l_tiny_btn(ui, "删除", true).clicked() {
-                                    self.send("ai_key_delete", json!({"site_id": site.id, "key_id": k.id}), Pending::AiKeyDelete);
-                                }
-                            }
-                            if !active_key && l_tiny_btn(ui, "启用", true).clicked() {
-                                self.send("ai_key_activate", json!({"site_id": site.id, "key_id": k.id}), Pending::AiKeyActivate);
-                            }
-                        });
-                    });
-                });
+        l_section(14.0).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("API Key").size(13.2).strong().color(CYAN));
+                ui.label(RichText::new(format!("{} 个 · 仅保存在本机", site.keys.len())).size(11.0).color(FAINT));
+            });
             ui.add_space(6.0);
-        }
-        ui.add_space(2.0);
-        let key_w = (col_w - 78.0 - 10.0).clamp(90.0, 240.0);
-        ui.horizontal(|ui| {
-            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_key_name)).hint_text("名称").desired_width(78.0));
-            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_key_value)).password(true).hint_text("sk-… 新 API Key").desired_width(key_w));
-        });
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            if l_secondary_btn(ui, "添加 Key", 78.0).clicked() {
-                if self.ai_new_key_value.trim().is_empty() {
-                    self.ai_manage_msg = "API Key 不能为空".into();
-                } else {
-                    self.send("ai_key_add", json!({"site_id": site.id, "name": self.ai_new_key_name.trim(), "key": self.ai_new_key_value.trim()}), Pending::AiKeyAdd);
-                }
+            for k in &site.keys {
+                let active_key = site.active_key == k.id || (site.active_key.is_empty() && site.keys.first().map(|x| x.id == k.id).unwrap_or(false));
+                egui::Frame::none()
+                    .fill(if active_key { CYAN_SOFT } else { Color32::WHITE })
+                    .rounding(egui::Rounding::same(9.0))
+                    .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                    .stroke(Stroke::new(1.0_f32, if active_key { CYAN_SOFT_BORDER } else { BORDER }))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let name = fit_text_width(ui, &k.name, 12.6, (ui.available_width() - 64.0).max(40.0));
+                            ui.label(RichText::new(name).size(12.6).strong().color(TEXT));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if active_key {
+                                    chip(ui, "使用中", GREEN);
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let hint = if k.api_key_set { format!("已保存 {}", k.api_key_hint) } else { "未设置密钥".into() };
+                            let avail = (ui.available_width() - 96.0).max(40.0);
+                            let hint = fit_text_width(ui, &hint, 11.2, avail);
+                            ui.label(RichText::new(hint).size(11.2).color(if k.api_key_set { MUTED } else { AMBER }));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if site.keys.len() > 1 {
+                                    if l_tiny_btn(ui, "删除", true).clicked() {
+                                        self.send("ai_key_delete", json!({"site_id": site.id, "key_id": k.id}), Pending::AiKeyDelete);
+                                    }
+                                }
+                                if !active_key && l_tiny_btn(ui, "启用", true).clicked() {
+                                    self.send("ai_key_activate", json!({"site_id": site.id, "key_id": k.id}), Pending::AiKeyActivate);
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(4.0);
             }
-            ui.label(RichText::new("Key 只写入本机配置，界面仅显示掩码").size(10.9).color(FAINT));
+            ui.add_space(0.0);
+            let key_w = (ui.available_width() - 84.0).clamp(90.0, 300.0);
+            ui.horizontal(|ui| {
+                ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_key_name)).hint_text("名称").desired_width(78.0));
+                ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_key_value)).password(true).hint_text("sk-… 新 API Key").desired_width(key_w));
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if l_secondary_btn(ui, "添加 Key", 78.0).clicked() {
+                    if self.ai_new_key_value.trim().is_empty() {
+                        self.ai_manage_msg = "API Key 不能为空".into();
+                    } else {
+                        self.send("ai_key_add", json!({"site_id": site.id, "name": self.ai_new_key_name.trim(), "key": self.ai_new_key_value.trim()}), Pending::AiKeyAdd);
+                    }
+                }
+                ui.label(RichText::new("只写入本机配置，界面仅显示掩码").size(10.9).color(FAINT));
+            });
         });
     }
 
     fn ai_render_models(&mut self, ui: &mut egui::Ui, site: &AiSite) {
-        ui_heading(ui, "模型", &format!("{} 个 · 每百万 token 单价可选", site.models.len()), VIOLET);
-        ui.horizontal_wrapped(|ui| {
-            if l_outline_accent_btn(ui, if self.ai_models_fetching { "获取中…" } else { "获取模型列表" }, 114.0).clicked() {
-                self.ai_models_fetching = true;
-                self.ai_models_fetch_msg.clear();
-                self.send("ai_models_fetch", json!({"site_id": site.id}), Pending::AiModelsFetch);
+        l_section(14.0).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("模型").size(13.2).strong().color(VIOLET));
+                ui.label(RichText::new(format!("{} 个 · 单价可选", site.models.len())).size(11.0).color(FAINT));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if l_tiny_btn(ui, if self.ai_models_fetching { "获取中…" } else { "获取模型列表" }, true).clicked() {
+                        self.ai_models_fetching = true;
+                        self.ai_models_fetch_msg.clear();
+                        self.send("ai_models_fetch", json!({"site_id": site.id}), Pending::AiModelsFetch);
+                    }
+                });
+            });
+            if !self.ai_models_fetch_msg.is_empty() {
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(RichText::new(&self.ai_models_fetch_msg).size(11.4).color(CYAN)).wrap());
             }
-            ui.label(RichText::new("GET /models（兼容 Ollama）").size(10.9).color(FAINT));
-        });
-        if !self.ai_models_fetch_msg.is_empty() {
-            ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(&self.ai_models_fetch_msg).size(11.6).color(CYAN)).wrap());
-        }
-        ui.add_space(8.0);
-        let list_h = if ui.available_width() > 460.0 { 320.0 } else { 200.0 };
-        egui::ScrollArea::vertical().id_source("ai_models_scroll").max_height(list_h).show(ui, |ui| {
-            if site.models.is_empty() {
-                ui.label(RichText::new("还没有模型。点击「获取模型列表」或手动添加。").size(11.8).color(MUTED));
-            }
-            for m in &site.models {
-                let active_model = site.default_model == m.id;
-                egui::Frame::none()
-                    .fill(if active_model { VIOLET_SOFT } else { Color32::from_rgb(250, 251, 253) })
-                    .rounding(egui::Rounding::same(10.0))
-                    .inner_margin(egui::Margin::symmetric(12.0, 8.0))
-                    .stroke(Stroke::new(1.0_f32, if active_model { VIOLET_SOFT_BORDER } else { BORDER }))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let reserve = if active_model { 56.0 } else { 116.0 };
-                            let idw = (ui.available_width() - reserve).max(50.0);
-                            let id = fit_text_width(ui, &m.id, 12.4, idw);
-                            ui.label(RichText::new(id).size(12.4).strong().color(TEXT));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if l_tiny_btn(ui, "删除", true).clicked() {
-                                    self.send("ai_model_delete", json!({"site_id": site.id, "model_id": m.id}), Pending::AiModelDelete);
-                                }
-                                if active_model {
-                                    chip(ui, "默认", GREEN);
-                                } else if l_tiny_btn(ui, "设为默认", true).clicked() {
-                                    self.send("ai_model_activate", json!({"site_id": site.id, "model_id": m.id}), Pending::AiModelActivate);
-                                }
-                            });
-                        });
-                        ui.add_space(2.0);
-                        let price = if m.price_in > 0.0 || m.price_out > 0.0 { format!("输入 {} / 输出 {} / 百万 token", m.price_in, m.price_out) } else { "未设置单价".into() };
-                        ui.add(egui::Label::new(RichText::new(price).size(10.9).color(FAINT)).wrap());
-                    });
-                ui.add_space(6.0);
-            }
-        });
-        ui.add_space(2.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_model_id)).hint_text("模型 ID，如 deepseek-chat").desired_width(150.0));
-            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_model_price_in)).hint_text("输入单价").desired_width(66.0));
-            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_model_price_out)).hint_text("输出单价").desired_width(66.0));
-        });
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            if l_secondary_btn(ui, "添加 / 更新", 86.0).clicked() {
-                if self.ai_new_model_id.trim().is_empty() {
-                    self.ai_manage_msg = "模型 ID 不能为空".into();
-                } else {
-                    let pin: f64 = self.ai_new_model_price_in.trim().parse().unwrap_or(0.0);
-                    let pout: f64 = self.ai_new_model_price_out.trim().parse().unwrap_or(0.0);
-                    self.send("ai_model_add", json!({"site_id": site.id, "model_id": self.ai_new_model_id.trim(), "name": self.ai_new_model_name.trim(), "price_in": pin, "price_out": pout}), Pending::AiModelAdd);
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().id_source("ai_models_scroll").max_height(230.0).show(ui, |ui| {
+                if site.models.is_empty() {
+                    ui.label(RichText::new("还没有模型。点击「获取模型列表」或手动添加。").size(11.8).color(MUTED));
                 }
-            }
-            ui.label(RichText::new("单价：每百万 token，0 表示不估算费用").size(10.9).color(FAINT));
+                for m in &site.models {
+                    let active_model = site.default_model == m.id;
+                    egui::Frame::none()
+                        .fill(if active_model { VIOLET_SOFT } else { Color32::WHITE })
+                        .rounding(egui::Rounding::same(9.0))
+                        .inner_margin(egui::Margin::symmetric(12.0, 7.0))
+                        .stroke(Stroke::new(1.0_f32, if active_model { VIOLET_SOFT_BORDER } else { BORDER }))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let reserve = if active_model { 56.0 } else { 116.0 };
+                                let idw = (ui.available_width() - reserve).max(50.0);
+                                let id = fit_text_width(ui, &m.id, 12.4, idw);
+                                ui.label(RichText::new(id).size(12.4).strong().color(TEXT));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if l_tiny_btn(ui, "删除", true).clicked() {
+                                        self.send("ai_model_delete", json!({"site_id": site.id, "model_id": m.id}), Pending::AiModelDelete);
+                                    }
+                                    if active_model {
+                                        chip(ui, "默认", GREEN);
+                                    } else if l_tiny_btn(ui, "设为默认", true).clicked() {
+                                        self.send("ai_model_activate", json!({"site_id": site.id, "model_id": m.id}), Pending::AiModelActivate);
+                                    }
+                                });
+                            });
+                            ui.add_space(2.0);
+                            let price = if m.price_in > 0.0 || m.price_out > 0.0 { format!("输入 {} / 输出 {} / 百万 token", m.price_in, m.price_out) } else { "未设置单价".into() };
+                            ui.add(egui::Label::new(RichText::new(price).size(10.9).color(FAINT)).wrap());
+                        });
+                    ui.add_space(4.0);
+                }
+            });
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_model_id)).hint_text("模型 ID，如 deepseek-chat").desired_width(160.0));
+                ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_model_price_in)).hint_text("输入单价").desired_width(66.0));
+                ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_model_price_out)).hint_text("输出单价").desired_width(66.0));
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if l_secondary_btn(ui, "添加 / 更新", 86.0).clicked() {
+                    if self.ai_new_model_id.trim().is_empty() {
+                        self.ai_manage_msg = "模型 ID 不能为空".into();
+                    } else {
+                        let pin: f64 = self.ai_new_model_price_in.trim().parse().unwrap_or(0.0);
+                        let pout: f64 = self.ai_new_model_price_out.trim().parse().unwrap_or(0.0);
+                        self.send("ai_model_add", json!({"site_id": site.id, "model_id": self.ai_new_model_id.trim(), "name": self.ai_new_model_name.trim(), "price_in": pin, "price_out": pout}), Pending::AiModelAdd);
+                    }
+                }
+                ui.label(RichText::new("每百万 token，0 表示不估算").size(10.9).color(FAINT));
+            });
         });
     }
 

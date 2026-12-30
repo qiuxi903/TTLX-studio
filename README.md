@@ -6,8 +6,8 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ## 当前版本
 
-- **v1.7.1** · 「AI 监控」更名为「AI 调用」并移到侧边栏「工具箱」下方；「站点与模型」按窗口宽度自适应四栏 / 三栏 / 两栏，1920 宽度下管理页一屏看完，放宽 Key / 模型行距与内边距
-- 发行说明：[docs/release-notes-v1.7.1.md](docs/release-notes-v1.7.1.md)
+- **v1.7.2** · 「AI 调用 · 站点与模型」改为分块卡片：左侧站点列表，右侧「站点设置 / API Key / 模型」三块独立卡片；超宽窗口设置字段同行，管理页隐藏调用统计卡，1920 下基本一屏放完
+- 发行说明：[docs/release-notes-v1.7.2.md](docs/release-notes-v1.7.2.md)
 - 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
 
 ### 从空白数据开始
@@ -193,6 +193,7 @@ ttlx-studio/
 ├─ bin/ttlx-studio.exe          发行包中的已编译 Rust 前端
 ├─ data/                       运行时数据（空白；除 README 外被忽略）
 ├─ runs/                       运行产物（自动创建并被忽略）
+├─ docs/release-notes-v1.7.2.md
 ├─ docs/release-notes-v1.7.1.md
 ├─ docs/release-notes-v1.7.0.md
 ├─ docs/release-notes-v1.6.0.md

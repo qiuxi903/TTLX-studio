@@ -34,6 +34,16 @@ fn l_alpha(color: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
+/// Nested section card used inside manager pages (settings / keys / models).
+/// Slightly greyer than the page panel so each block has a visible boundary.
+fn l_section(pad: f32) -> egui::Frame {
+    egui::Frame::none()
+        .fill(Color32::from_rgb(250, 251, 253))
+        .rounding(egui::Rounding::same(12.0))
+        .inner_margin(egui::Margin::same(pad))
+        .stroke(Stroke::new(1.0_f32, BORDER))
+}
+
 /// Segmented control ("pill tabs"). Returns the newly selected value when it changed.
 fn l_segmented(ui: &mut egui::Ui, _id: &str, options: &[(&str, &str)], current: &str) -> Option<String> {
     let mut clicked: Option<String> = None;
