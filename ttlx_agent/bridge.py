@@ -71,6 +71,41 @@ class Bridge:
             return a.save_config(params.get("patch") or params)
         if cmd == "test_ai":
             return a.test_ai(params.get("settings") or params)
+        if cmd == "ai_config":
+            return a.ai_config()
+        if cmd == "ai_site_save":
+            return a.ai_site_save(params.get("site") or params)
+        if cmd == "ai_site_delete":
+            return a.ai_site_delete(str(params.get("site_id") or ""))
+        if cmd == "ai_site_activate":
+            return a.ai_site_activate(str(params.get("site_id") or ""))
+        if cmd == "ai_key_add":
+            return a.ai_key_add(str(params.get("site_id") or ""), str(params.get("name") or ""), str(params.get("key") or ""))
+        if cmd == "ai_key_delete":
+            return a.ai_key_delete(str(params.get("site_id") or ""), str(params.get("key_id") or ""))
+        if cmd == "ai_key_activate":
+            return a.ai_key_activate(str(params.get("site_id") or ""), str(params.get("key_id") or ""))
+        if cmd == "ai_key_rename":
+            return a.ai_key_rename(str(params.get("site_id") or ""), str(params.get("key_id") or ""), str(params.get("name") or ""))
+        if cmd == "ai_model_add":
+            return a.ai_model_add(
+                str(params.get("site_id") or ""), str(params.get("model_id") or ""), str(params.get("name") or ""),
+                params.get("price_in") or 0, params.get("price_out") or 0,
+            )
+        if cmd == "ai_model_delete":
+            return a.ai_model_delete(str(params.get("site_id") or ""), str(params.get("model_id") or ""))
+        if cmd == "ai_model_activate":
+            return a.ai_model_activate(str(params.get("site_id") or ""), str(params.get("model_id") or ""))
+        if cmd == "ai_models_fetch":
+            return a.ai_models_fetch(params.get("site_id") or None, params.get("key_id") or None)
+        if cmd == "ai_calls":
+            return a.ai_calls(int(params.get("limit") or 60), int(params.get("offset") or 0), str(params.get("purpose") or ""))
+        if cmd == "ai_stats":
+            return a.ai_stats()
+        if cmd == "ai_call_detail":
+            return a.ai_call_detail(str(params.get("call_id") or ""))
+        if cmd == "ai_calls_clear":
+            return a.ai_calls_clear()
         if cmd == "get_bank":
             return a.get_bank()
         if cmd == "get_questions":

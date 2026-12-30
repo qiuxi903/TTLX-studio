@@ -2,6 +2,32 @@
 
 本项目遵循语义化版本。
 
+## [1.6.0] - 2026-12-30
+
+### 新增
+
+- **独立「AI 监控」页**（侧边栏位于「智能答题」下方）：不做聊天，专注自动答题与 MySQL 解析的 AI 调用观测。
+  - 实时思考日志：流式显示模型返回的 `reasoning_content`（思考过程）与最终回答；推理模型与普通模型都能看到耗时、首 token 时间。
+  - 用量统计卡片：累计调用 / 成功 / 失败 / 今日调用、输入 / 输出 / 思考 / 合计 token、平均耗时、可选费用估算（按站点模型填写的每百万 token 单价）。
+  - 调用历史：每次 AI 调用（自动答题、MySQL 解析、连接测试）都记录时间、站点、模型、用途、状态、耗时、首 token、token、费用、思考全文与回答全文；支持按用途筛选、查看详情、清空。
+  - 思考日志与调用记录保存到本地 SQLite `ai_calls` 表（schema v2，自动建表，保留最近 1000 条），不上传。
+- **完整的多站点 / 多 Key / 多模型管理**（AI 监控页内）：
+  - 站点：新建、编辑、删除、切换当前站点；每个站点独立配置服务商、Base URL、温度、超时、流式开关。
+  - Key：每站点可保存多个 API Key，可添加、启用、删除；所有 Key 在界面与接口中只显示掩码提示，绝不回显明文。
+  - 模型：每站点维护多个模型，可设为默认、删除、添加 / 更新；支持为每个模型填写输入 / 输出单价（每百万 token），用于估算费用。
+  - 一键「获取模型列表」：请求 OpenAI 兼容 `GET /models`，自动合并到站点模型；对 Ollama 自动回退 `/api/tags`；`stream_options` 被拒时自动去掉后重试。
+- **流式 AI 调用层**：`chat_completion` 支持 SSE 流式（`stream: true` + `include_usage`），增量事件 `ai_call_start / ai_reasoning_delta / ai_content_delta / ai_usage / ai_call_end` 经 bridge 推送到界面；保留非流式回退、推理截断自动提高 `max_tokens`、重试与致命错误处理。提供商未返回 usage 时按字符启发式估算并标注「估算」。
+- **设置页调整**：AI 配置改为显示当前站点摘要 + 测试连接 + 一键跳转「AI 监控 / 管理」；默认解题策略保持不变。旧版单站点 `config.json` 首次加载自动迁移为「默认站点」，旧字段与 `config.ai` 扁平访问保持兼容。
+- 新增 bridge 命令：`ai_config / ai_site_save / ai_site_delete / ai_site_activate / ai_key_add / ai_key_delete / ai_key_activate / ai_key_rename / ai_model_add / ai_model_delete / ai_model_activate / ai_models_fetch / ai_calls / ai_stats / ai_call_detail / ai_calls_clear`；`status.ai` 增加当前站点与调用统计。
+
+### 验证
+
+- Python 全量测试：**105 passed, 3 skipped**（新增 `tests/test_ai_monitor.py` 8 项：多站点迁移与 Key 掩码、SSE 流式思考/usage/费用/落库、`stream_options` 回退、非流式回退、模型列表、Agent 管理接口、真实 Agent + 本地 SSE 端到端事件与记录、bridge 管理命令）。
+- Rust `cargo build --release` 成功；exe 5,202,432 字节，SHA-256 `2d1cb8bf228d3adabc7989d91edfaad0e95987b099096066ae2bd285924eb23d`。
+- 用 egui 离屏渲染检查 1360×860 与 1136×759 的 AI 监控页（顶部实时区、站点/Key/模型管理、调用历史与详情）及设置页，布局正常、无重叠。
+
+[1.6.0]: https://github.com/qiuxi903/TTLX-studio/releases/tag/v1.6.0
+
 ## [1.5.2] - 2026-12-30
 
 ### 新增

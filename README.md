@@ -6,8 +6,8 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ## 当前版本
 
-- **v1.5.2** · 程序内接入新的矢量 Logo：侧边栏、关于页与窗口/任务栏图标统一使用蓝紫渐变 + 白色 T + AI 星芒的标识；Logo 资源内嵌，无需额外图片文件
-- 发行说明：[docs/release-notes-v1.5.2.md](docs/release-notes-v1.5.2.md)
+- **v1.6.0** · 新增独立「AI 监控」页：实时思考日志、耗时与 token / 费用统计、本地 SQLite 调用历史；完整的多站点 / 多 Key / 多模型管理、模型列表获取；AI 仍只用于自动答题与 MySQL 解析，不做聊天
+- 发行说明：[docs/release-notes-v1.6.0.md](docs/release-notes-v1.6.0.md)
 - 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
 
 ### 从空白数据开始
@@ -22,10 +22,11 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 | 模块 | 说明 |
 | --- | --- |
-| 原生桌面端 | Rust `egui / eframe` 亮色 UI，七个页面：总览、智能答题、MySQL 实操、题库、工具箱、设置、关于；顶栏分别显示天天乐学与 WLKS 的运行状态 |
+| 原生桌面端 | Rust `egui / eframe` 亮色 UI，八个页面：总览、智能答题、**AI 监控**、MySQL 实操、题库、工具箱、设置、关于；顶栏分别显示天天乐学与 WLKS 的运行状态 |
 | 统一题库 | 按题目（而非试卷）组织；单选题按题干 + 正确选项合并来源，保留同一题干的不同选项变体；同时支持 MySQL 实操题。题库页支持搜索、分页、编辑、单题删除与全选批量删除 |
-| 本地存储 | **SQLite 单文件 `data\ttlx.db`**（WAL + 事务 + 结构版本）；旧 JSON 自动备份到 `data\backup-json-pre-sqlite-<时间>\` 后迁移并保留为只读备份；每日自动备份到 `data\backups\`，支持 `backup / backups / restore` 命令；`config.json` 与 `runs\` 报告仍为独立文件 |
+| 本地存储 | **SQLite 单文件 `data\ttlx.db`**（WAL + 事务 + 结构版本 v2，含 `ai_calls` 调用记录）；旧 JSON 自动备份到 `data\backup-json-pre-sqlite-<时间>\` 后迁移并保留为只读备份；每日自动备份到 `data\backups\`，支持 `backup / backups / restore` 命令；`config.json` 与 `runs\` 报告仍为独立文件 |
 | AI 解题 | OpenAI 兼容接口（DeepSeek、OpenAI、Ollama、vLLM 等）；结构化答案、解析、速记；缓存、重试与致命错误熔断 |
+| AI 监控与站点管理 | 独立「AI 监控」页（不做聊天）：流式思考日志、首 token / 总耗时、输入 / 输出 / 思考 / 合计 token、按模型单价可选估算费用；多站点 + 每站点多 Key / 多模型、一键获取模型列表；每次调用（自动答题 / MySQL 解析 / 连接测试）保存到 SQLite `ai_calls`，可筛选、看详情与清空 |
 | 自动入库 | 每道 AI 成功解出的新选择题立即写入 SQLite 题库（`data\ttlx.db`）；重启、重建题库后仍可离线复用；选项乱序时按正确选项文本重新映射字母 |
 | 客户端自动化 | Win32 原生快速读取题干与选项；UIA 作为后备；扫描只点击一次题号 1，其余用 F2 翻题；作答每题只点击一次选项 |
 | 落盘校验 | 调用客户端自带的 `TTLX.Model.dll` 解码 gzip + BinaryFormatter 答案文件；支持历史映射与「待确认」状态，不伪报成功 |
@@ -67,7 +68,7 @@ python -S -m ttlx_agent status    # -S 禁用 site-packages，验证不依赖外
 
 1. 打开练习客户端并登录，进入一份**可重答的单选练习卷**。
 2. 启动 TTLX Studio，在「总览」确认 Python Agent 在线、客户端已识别。
-3. 进入「设置」，选择服务商或填写 OpenAI 兼容接口地址、模型与自己的 API Key，点击「测试 AI 连接」后保存。Key 只保存在本机 `data/config.json`，界面不会回显，也不会写入日志或报告。
+3. 进入「AI 监控」，在「AI 站点 / Key / 模型管理」新建或编辑站点，填写接口地址，添加 API Key，点击「获取模型列表」或手动添加模型并设为默认；可点「测试连接」验证。Key 只保存在本机 `data/config.json`，界面只显示掩码，不会写入日志或报告。之后在「智能答题」或 MySQL 解析中的每次 AI 调用，都能在「AI 监控」看到实时思考日志、耗时、token 与历史记录。
 4. 进入「智能答题」，选择题库优先 / 仅本地 / 仅 AI 模式和题量，点击「一键智能答题」。
 5. 在运行结果中查看逐题解析与落盘校验；报告位于 `runs\<运行编号>\report.md`。
 
@@ -85,7 +86,7 @@ python -S -m ttlx_agent status    # -S 禁用 site-packages，验证不依赖外
 
 | 路径 | 内容 | 是否入库 |
 | --- | --- | --- |
-| `data/ttlx.db` | **SQLite 主存储**：统一题库（历史题 + AI 新收录 + 实操题）、旧试卷索引、遗留 AI 缓存、运行索引 | 否 |
+| `data/ttlx.db` | **SQLite 主存储**：统一题库（历史题 + AI 新收录 + 实操题）、旧试卷索引、遗留 AI 缓存、运行索引、**AI 调用记录与思考日志（`ai_calls`，最近 1000 条）** | 否 |
 | `data/ttlx.db-wal` / `-shm` | SQLite WAL 日志与共享内存（正常运行时存在，关闭后自动合并） | 否 |
 | `data/backups/` | 自动 / 手动数据库备份 `ttlx-<时间>.db`（保留最近 10 份） | 否 |
 | `data/backup-json-pre-sqlite-<时间>/` | 首次迁移前的旧 JSON 原样备份 | 否 |
@@ -191,6 +192,7 @@ ttlx-studio/
 ├─ bin/ttlx-studio.exe          发行包中的已编译 Rust 前端
 ├─ data/                       运行时数据（空白；除 README 外被忽略）
 ├─ runs/                       运行产物（自动创建并被忽略）
+├─ docs/release-notes-v1.6.0.md
 ├─ docs/release-notes-v1.5.2.md
 ├─ docs/release-notes-v1.5.1.md
 ├─ docs/release-notes-v1.5.0.md

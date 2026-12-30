@@ -110,6 +110,38 @@ pub struct ClientStatus {
 }
 
 #[derive(Deserialize, Clone, Default, Debug)]
+pub struct AiUsage {
+    #[serde(default)]
+    pub calls: u64,
+    #[serde(default)]
+    pub ok: u64,
+    #[serde(default)]
+    pub errors: u64,
+    #[serde(default)]
+    pub prompt_tokens: u64,
+    #[serde(default)]
+    pub completion_tokens: u64,
+    #[serde(default)]
+    pub reasoning_tokens: u64,
+    #[serde(default)]
+    pub total_tokens: u64,
+    #[serde(default)]
+    pub cost: f64,
+    #[serde(default)]
+    pub latency_ms: u64,
+    #[serde(default)]
+    pub avg_latency_ms: u64,
+    #[serde(default)]
+    pub today_calls: u64,
+    #[serde(default)]
+    pub today_tokens: u64,
+    #[serde(default)]
+    pub today_cost: f64,
+    #[serde(default)]
+    pub models: u64,
+}
+
+#[derive(Deserialize, Clone, Default, Debug)]
 pub struct AiStatus {
     #[serde(default)]
     pub ready: bool,
@@ -123,6 +155,148 @@ pub struct AiStatus {
     pub api_key_set: bool,
     #[serde(default)]
     pub api_key_hint: String,
+    #[serde(default)]
+    pub site_id: String,
+    #[serde(default)]
+    pub site_name: String,
+    #[serde(default)]
+    pub sites: u64,
+    #[serde(default)]
+    pub usage: AiUsage,
+}
+
+#[derive(Deserialize, Clone, Default, Debug)]
+pub struct AiKey {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub api_key_set: bool,
+    #[serde(default)]
+    pub api_key_hint: String,
+}
+
+#[derive(Deserialize, Clone, Default, Debug)]
+pub struct AiModel {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub price_in: f64,
+    #[serde(default)]
+    pub price_out: f64,
+}
+
+#[derive(Deserialize, Clone, Default, Debug)]
+pub struct AiSite {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub active_key: String,
+    #[serde(default)]
+    pub keys: Vec<AiKey>,
+    #[serde(default)]
+    pub models: Vec<AiModel>,
+    #[serde(default)]
+    pub default_model: String,
+    #[serde(default)]
+    pub temperature: f64,
+    #[serde(default)]
+    pub timeout: f64,
+    #[serde(default)]
+    pub max_retries: i64,
+    #[serde(default)]
+    pub stream: bool,
+}
+
+#[derive(Deserialize, Clone, Default, Debug)]
+pub struct AiConfig {
+    #[serde(default)]
+    pub active_site: String,
+    #[serde(default)]
+    pub sites: Vec<AiSite>,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub api_key_set: bool,
+    #[serde(default)]
+    pub api_key_hint: String,
+    #[serde(default)]
+    pub price_in: f64,
+    #[serde(default)]
+    pub price_out: f64,
+}
+
+#[derive(Deserialize, Clone, Default, Debug)]
+pub struct AiCallRecord {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub call_id: String,
+    #[serde(default)]
+    pub started_at: String,
+    #[serde(default)]
+    pub finished_at: String,
+    #[serde(default)]
+    pub site_id: String,
+    #[serde(default)]
+    pub site_name: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub purpose: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub latency_ms: u64,
+    #[serde(default)]
+    pub first_token_ms: Option<u64>,
+    #[serde(default)]
+    pub prompt_tokens: u64,
+    #[serde(default)]
+    pub completion_tokens: u64,
+    #[serde(default)]
+    pub reasoning_tokens: u64,
+    #[serde(default)]
+    pub total_tokens: u64,
+    #[serde(default)]
+    pub cost: f64,
+    #[serde(default)]
+    pub usage_estimated: bool,
+    #[serde(default)]
+    pub reasoning_chars: u64,
+    #[serde(default)]
+    pub content_chars: u64,
+    #[serde(default)]
+    pub request_preview: String,
+    #[serde(default)]
+    pub reasoning_text: String,
+    #[serde(default)]
+    pub content_text: String,
+}
+
+#[derive(Deserialize, Clone, Default, Debug)]
+pub struct AiCallsResponse {
+    #[serde(default)]
+    pub items: Vec<AiCallRecord>,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub stats: AiUsage,
 }
 
 #[derive(Deserialize, Clone, Default, Debug)]

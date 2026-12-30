@@ -270,6 +270,7 @@ impl TtlxApp {
                 let items = [
                     (Tab::Overview, "总览", "Overview", ACCENT),
                     (Tab::Smart, "智能答题", "Agent", GREEN),
+                    (Tab::Ai, "AI 监控", "AI", CYAN),
                     (Tab::Mysql, "MySQL 实操", "MySQL", Color32::from_rgb(13, 148, 136)),
                     (Tab::Bank, "题库", "Bank", VIOLET),
                     (Tab::Tools, "工具箱", "Tools", CYAN),
@@ -329,6 +330,7 @@ impl TtlxApp {
         let (title, subtitle) = match self.tab {
             Tab::Overview => ("工作台总览", "客户端、题库与 AI 引擎的运行概况"),
             Tab::Smart => ("智能答题", "扫描题目 → 题库 / AI 解题 → 写入客户端 → 落盘校验"),
+            Tab::Ai => ("AI 监控", "思考日志 · 耗时与 token · 调用历史 · 站点 / Key / 模型管理"),
             Tab::Mysql => ("MySQL 实操", "读取天天乐学 / WLKS 练习题目 · 题库与 AI 解答 · 写入数据库与答题文件"),
             Tab::Bank => ("练习题库", "来自历史练习记录的题干、答案与解析"),
             Tab::Tools => ("工具箱", "Edge 练习兼容 · TTLX 配置解码 / 还原"),
@@ -403,8 +405,8 @@ impl TtlxApp {
                             if l_secondary_btn(ui, "工具箱", 92.0).clicked() {
                                 self.tab = Tab::Tools;
                             }
-                            if l_secondary_btn(ui, "AI 设置", 98.0).clicked() {
-                                self.tab = Tab::Settings;
+                            if l_secondary_btn(ui, "AI 监控", 98.0).clicked() {
+                                self.tab = Tab::Ai;
                             }
                         });
                     });
@@ -470,8 +472,8 @@ impl TtlxApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("AI 引擎").size(16.0).strong().color(TEXT));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if l_secondary_btn(ui, "配置", 64.0).clicked() {
-                            self.tab = Tab::Settings;
+                        if l_secondary_btn(ui, "AI 监控", 78.0).clicked() {
+                            self.tab = Tab::Ai;
                         }
                     });
                 });
@@ -480,10 +482,11 @@ impl TtlxApp {
                     Some(st) => {
                         let ai = &st.ai;
                         l_info_row(ui, "状态", if ai.ready { "已配置，可自动解题" } else { "未配置（仅使用本地题库）" }, if ai.ready { GREEN } else { AMBER });
-                        l_info_row(ui, "服务商", if ai.provider.is_empty() { "—" } else { &ai.provider }, TEXT);
+                        l_info_row(ui, "站点", if ai.site_name.is_empty() { "—" } else { &ai.site_name }, TEXT);
                         l_info_row(ui, "模型", if ai.model.is_empty() { "—" } else { &ai.model }, ACCENT_LIGHT);
                         l_info_row(ui, "接口地址", if ai.base_url.is_empty() { "—" } else { &ai.base_url }, MUTED);
                         l_info_row(ui, "API Key", if ai.api_key_set { "已保存在本机" } else { "未设置" }, if ai.api_key_set { GREEN } else { MUTED });
+                        l_info_row(ui, "调用统计", &format!("{} 次 · {} tokens", ai.usage.calls, ai.usage.total_tokens), CYAN);
                         l_info_row(ui, "落盘回读", if st.saved_reader.available { "32 位解码器可用" } else { "不可用" }, if st.saved_reader.available { GREEN } else { AMBER });
                     }
                     None => {

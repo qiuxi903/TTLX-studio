@@ -10,12 +10,13 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const APP_TITLE: &str = "TTLX Studio · 智能练习助手";
-const APP_VERSION: &str = "1.5.2";
+const APP_VERSION: &str = "1.6.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Overview,
     Smart,
+    Ai,
     Mysql,
     Bank,
     Tools,
@@ -35,6 +36,20 @@ enum Pending {
     Config,
     SaveConfig,
     TestAi,
+    AiConfig,
+    AiCalls,
+    AiCallDetail,
+    AiCallsClear,
+    AiSiteSave,
+    AiSiteDelete,
+    AiSiteActivate,
+    AiKeyAdd,
+    AiKeyDelete,
+    AiKeyActivate,
+    AiModelAdd,
+    AiModelDelete,
+    AiModelActivate,
+    AiModelsFetch,
     Bank,
     Rebuild,
     Runs,
@@ -88,6 +103,30 @@ struct LogItem {
 }
 
 #[derive(Clone, Default)]
+struct AiLive {
+    call_id: String,
+    purpose: String,
+    site_name: String,
+    model: String,
+    started_at: String,
+    started: Option<Instant>,
+    preview: String,
+    reasoning: String,
+    content: String,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    reasoning_tokens: u64,
+    total_tokens: u64,
+    cost: f64,
+    usage_estimated: bool,
+    first_token_ms: Option<u64>,
+    latency_ms: u64,
+    status: String,
+    error: String,
+    finish_reason: String,
+}
+
+#[derive(Clone, Default)]
 struct Row {
     q: i64,
     stem: String,
@@ -122,6 +161,7 @@ pub struct TtlxApp {
     runs: Vec<RunMeta>,
     last_refresh: Instant,
     last_runs_refresh: Instant,
+    last_ai_refresh: Instant,
 
     // settings form
     cfg_provider: String,
@@ -218,6 +258,40 @@ pub struct TtlxApp {
     client_flags: ClientFlags,
     logo_tex: Option<egui::TextureHandle>,
 
+    // AI monitor + site management
+    ai_config: AiConfig,
+    ai_calls: Vec<AiCallRecord>,
+    ai_calls_total: u64,
+    ai_stats: AiUsage,
+    ai_live: Option<AiLive>,
+    ai_selected_call: Option<String>,
+    ai_call_detail: Option<AiCallRecord>,
+    ai_detail_loading: bool,
+    ai_calls_loading: bool,
+    ai_clear_confirm: bool,
+    ai_purpose_filter: String,
+    ai_site_sel: String,
+    ai_site_loaded: String,
+    ai_site_name: String,
+    ai_site_provider: String,
+    ai_site_base_url: String,
+    ai_site_temperature: f64,
+    ai_site_timeout: f64,
+    ai_site_stream: bool,
+    ai_new_key_name: String,
+    ai_new_key_value: String,
+    ai_new_model_id: String,
+    ai_new_model_name: String,
+    ai_new_model_price_in: String,
+    ai_new_model_price_out: String,
+    ai_models_fetched: Vec<String>,
+    ai_models_fetching: bool,
+    ai_models_fetch_msg: String,
+    ai_manage_msg: String,
+    ai_confirm_delete_site: Option<String>,
+    ai_creating_site: bool,
+    ai_test_site_id: String,
+
     // toolbox
     tool: ToolKind,
     guard: EdgeGuardStatus,
@@ -255,11 +329,32 @@ fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 
 impl TtlxApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        setup_fonts(&cc.egui_ctx);
-        setup_style(&cc.egui_ctx);
+        let mut app = Self::build(&cc.egui_ctx);
+        let root = app.root.clone();
+        app.push_log(LogLevel::Info, format!("工作目录：{}", root.display()));
+        match spawn_agent(&root) {
+            Ok((proc, rx)) => {
+                app.bridge = Some(proc);
+                app.rx = Some(rx);
+                app.push_log(LogLevel::Info, "正在启动 Python AI Agent …");
+            }
+            Err(e) => {
+                app.start_error = Some(e.clone());
+                app.push_log(LogLevel::Error, e.clone());
+                app.toast(ToastKind::Error, e);
+            }
+        }
+        app
+    }
+
+    fn build(ctx: &egui::Context) -> Self {
+        setup_fonts(ctx);
+        setup_style(ctx);
         let root = find_project_root();
-        let initial_tab = match std::env::var("TTLX_UI_TAB").unwrap_or_default().to_lowercase().as_str() {
+        let tab_name = std::env::var("TTLX_UI_TAB").unwrap_or_default().to_lowercase();
+        let initial_tab = match tab_name.as_str() {
             "smart" => Tab::Smart,
+            "ai" => Tab::Ai,
             "mysql" => Tab::Mysql,
             "bank" => Tab::Bank,
             "tools" => Tab::Tools,
@@ -277,7 +372,7 @@ impl TtlxApp {
         } else {
             (initial_tab, initial_tool)
         };
-        let mut app = Self {
+        let app = Self {
             root: root.clone(),
             bridge: None,
             rx: None,
@@ -292,6 +387,7 @@ impl TtlxApp {
             runs: Vec::new(),
             last_refresh: Instant::now(),
             last_runs_refresh: Instant::now(),
+            last_ai_refresh: Instant::now(),
             cfg_provider: "deepseek".into(),
             cfg_base_url: "https://api.deepseek.com/v1".into(),
             cfg_model: "deepseek-chat".into(),
@@ -378,7 +474,39 @@ impl TtlxApp {
             wlks_one_click: false,
             wlks_chain: false,
             client_flags: ClientFlags::default(),
-            logo_tex: load_logo_texture(&cc.egui_ctx),
+            logo_tex: load_logo_texture(ctx),
+            ai_config: AiConfig::default(),
+            ai_calls: Vec::new(),
+            ai_calls_total: 0,
+            ai_stats: AiUsage::default(),
+            ai_live: None,
+            ai_selected_call: None,
+            ai_call_detail: None,
+            ai_detail_loading: false,
+            ai_calls_loading: false,
+            ai_clear_confirm: false,
+            ai_purpose_filter: "all".into(),
+            ai_site_sel: String::new(),
+            ai_site_loaded: String::new(),
+            ai_site_name: String::new(),
+            ai_site_provider: "custom".into(),
+            ai_site_base_url: String::new(),
+            ai_site_temperature: 0.1,
+            ai_site_timeout: 60.0,
+            ai_site_stream: true,
+            ai_new_key_name: String::new(),
+            ai_new_key_value: String::new(),
+            ai_new_model_id: String::new(),
+            ai_new_model_name: String::new(),
+            ai_new_model_price_in: String::new(),
+            ai_new_model_price_out: String::new(),
+            ai_models_fetched: Vec::new(),
+            ai_models_fetching: false,
+            ai_models_fetch_msg: String::new(),
+            ai_manage_msg: String::new(),
+            ai_confirm_delete_site: None,
+            ai_creating_site: false,
+            ai_test_site_id: String::new(),
             tool: initial_tool,
             guard: EdgeGuardStatus::default(),
             guard_starting: false,
@@ -401,19 +529,6 @@ impl TtlxApp {
             startup_file,
             toast: None,
         };
-        app.push_log(LogLevel::Info, format!("工作目录：{}", root.display()));
-        match spawn_agent(&root) {
-            Ok((proc, rx)) => {
-                app.bridge = Some(proc);
-                app.rx = Some(rx);
-                app.push_log(LogLevel::Info, "正在启动 Python AI Agent …");
-            }
-            Err(e) => {
-                app.start_error = Some(e.clone());
-                app.push_log(LogLevel::Error, e.clone());
-                app.toast(ToastKind::Error, e);
-            }
-        }
         app
     }
 
@@ -467,11 +582,116 @@ impl TtlxApp {
         self.send("get_bank", json!({}), Pending::Bank);
         self.send("get_questions", json!({"page": 1, "page_size": 100}), Pending::Questions);
         self.send("list_runs", json!({"limit": 30}), Pending::Runs);
+        self.request_ai();
         self.last_refresh = Instant::now();
         self.last_runs_refresh = Instant::now();
     }
 
+    fn request_ai(&mut self) {
+        self.send("ai_config", json!({}), Pending::AiConfig);
+        self.refresh_ai_calls();
+    }
+
+    fn refresh_ai_calls(&mut self) {
+        if !self.connected {
+            return;
+        }
+        self.last_ai_refresh = Instant::now();
+        self.ai_calls_loading = true;
+        let purpose = if self.ai_purpose_filter == "all" { String::new() } else { self.ai_purpose_filter.clone() };
+        self.send("ai_calls", json!({"limit": 80, "offset": 0, "purpose": purpose}), Pending::AiCalls);
+    }
+
+    fn apply_ai_config(&mut self, cfg: AiConfig) {
+        if cfg.sites.is_empty() && !self.ai_config.sites.is_empty() {
+            return;
+        }
+        self.ai_config = cfg;
+        if !self.ai_creating_site {
+            let valid = self.ai_config.sites.iter().any(|s| s.id == self.ai_site_sel);
+            if !valid {
+                let active = self.ai_config.active_site.clone();
+                self.ai_site_sel = if !active.is_empty() && self.ai_config.sites.iter().any(|s| s.id == active) {
+                    active
+                } else {
+                    self.ai_config.sites.first().map(|s| s.id.clone()).unwrap_or_default()
+                };
+            }
+            self.populate_site_form(false);
+        }
+        let active_id = self.ai_config.active_site.clone();
+        if let Some(site) = self.ai_config.sites.iter().find(|s| s.id == active_id) {
+            self.cfg_provider = site.provider.clone();
+            self.cfg_base_url = site.base_url.clone();
+            self.cfg_model = site.default_model.clone();
+            self.cfg_timeout = if site.timeout > 0.0 { site.timeout } else { 60.0 };
+            let active_key = site.keys.iter().find(|k| k.id == site.active_key).or_else(|| site.keys.first());
+            self.cfg_key_set = active_key.map(|k| k.api_key_set).unwrap_or(false);
+            self.cfg_key_hint = active_key.map(|k| k.api_key_hint.clone()).unwrap_or_default();
+        }
+    }
+
+    fn populate_site_form(&mut self, force: bool) {
+        if self.ai_creating_site {
+            return;
+        }
+        if !force && self.ai_site_loaded == self.ai_site_sel {
+            return;
+        }
+        let sid = self.ai_site_sel.clone();
+        if let Some(site) = self.ai_config.sites.iter().find(|s| s.id == sid).cloned() {
+            self.ai_site_name = site.name.clone();
+            self.ai_site_provider = if site.provider.is_empty() { "custom".into() } else { site.provider.clone() };
+            self.ai_site_base_url = site.base_url.clone();
+            self.ai_site_temperature = site.temperature;
+            self.ai_site_timeout = if site.timeout > 0.0 { site.timeout } else { 60.0 };
+            self.ai_site_stream = site.stream;
+            self.ai_site_loaded = site.id.clone();
+            self.ai_models_fetched.clear();
+            self.ai_models_fetch_msg.clear();
+            self.ai_new_key_name.clear();
+            self.ai_new_key_value.clear();
+            self.ai_new_model_id.clear();
+            self.ai_new_model_name.clear();
+            self.ai_new_model_price_in.clear();
+            self.ai_new_model_price_out.clear();
+        }
+    }
+
+    fn test_ai_site(&mut self, site_id: &str) {
+        if self.testing_ai {
+            return;
+        }
+        let Some(site) = self.ai_config.sites.iter().find(|s| s.id == site_id).cloned() else {
+            self.toast(ToastKind::Warn, "请先保存站点");
+            return;
+        };
+        let editing = self.ai_site_sel == site_id;
+        self.testing_ai = true;
+        self.ai_test = None;
+        self.ai_test_site_id = site_id.to_string();
+        let mut settings = json!({
+            "site_id": site.id,
+            "provider": site.provider,
+            "base_url": if editing && !self.ai_site_base_url.trim().is_empty() { self.ai_site_base_url.trim().to_string() } else { site.base_url.clone() },
+            "model": site.default_model,
+            "timeout": site.timeout,
+            "max_retries": 0,
+        });
+        if editing && !self.ai_new_key_value.trim().is_empty() {
+            settings["api_key"] = json!(self.ai_new_key_value.trim());
+        }
+        let base = settings["base_url"].as_str().unwrap_or("").to_string();
+        self.push_log(LogLevel::Info, format!("正在测试 AI 接口 {} …", base));
+        self.send("test_ai", json!({"settings": settings}), Pending::TestAi);
+    }
+
     fn apply_config(&mut self, cfg: &Value) {
+        if cfg.get("ai").is_some() {
+            if let Ok(parsed) = serde_json::from_value::<AiConfig>(cfg["ai"].clone()) {
+                self.apply_ai_config(parsed);
+            }
+        }
         let ai = &cfg["ai"];
         self.cfg_provider = ai["provider"].as_str().unwrap_or("deepseek").to_string();
         self.cfg_base_url = ai["base_url"].as_str().unwrap_or("https://api.deepseek.com/v1").to_string();
@@ -574,6 +794,23 @@ impl TtlxApp {
             self.push_log(LogLevel::Error, format!("操作失败：{}", msg));
         }
         match pending {
+            Some(Pending::AiCalls) | Some(Pending::AiCallDetail) | Some(Pending::AiModelsFetch) => {
+                self.ai_calls_loading = false;
+                self.ai_detail_loading = false;
+                self.ai_models_fetching = false;
+                self.ai_manage_msg = msg.clone();
+                self.push_log(LogLevel::Warn, format!("AI 监控：{}", msg));
+                self.toast(ToastKind::Error, msg);
+            }
+            Some(Pending::AiSiteSave) | Some(Pending::AiSiteDelete) | Some(Pending::AiSiteActivate)
+            | Some(Pending::AiKeyAdd) | Some(Pending::AiKeyDelete) | Some(Pending::AiKeyActivate)
+            | Some(Pending::AiModelAdd) | Some(Pending::AiModelDelete) | Some(Pending::AiModelActivate)
+            | Some(Pending::AiCallsClear) => {
+                self.ai_manage_msg = msg.clone();
+                self.ai_models_fetching = false;
+                self.push_log(LogLevel::Error, format!("AI 配置：{}", msg));
+                self.toast(ToastKind::Error, msg);
+            }
             Some(Pending::Command(_)) | Some(Pending::TestAi) | Some(Pending::Rebuild) | Some(Pending::SaveConfig) => {
                 self.running = false;
                 self.testing_ai = false;
@@ -783,14 +1020,143 @@ impl TtlxApp {
                     let reply = data["reply"].as_str().unwrap_or("");
                     let ms = data["latency_ms"].as_i64().unwrap_or(0);
                     let model = data["model"].as_str().unwrap_or("");
-                    self.push_log(LogLevel::Success, format!("AI 连接成功 · {} · {}ms · 回复 {}", model, ms, reply));
-                    self.toast(ToastKind::Success, format!("AI 连接成功（{} ms）", ms));
+                    let tokens = data["total_tokens"].as_u64().unwrap_or(0);
+                    self.push_log(LogLevel::Success, format!("AI 连接成功 · {} · {} ms · {} tokens · 回复 {}", model, ms, tokens, reply));
+                    self.toast(ToastKind::Success, format!("AI 连接成功（{} ms · {} tokens）", ms, tokens));
                 } else {
                     let err = data["error"].as_str().unwrap_or("连接失败").to_string();
                     self.push_log(LogLevel::Error, format!("AI 连接失败：{}", err));
                     self.toast(ToastKind::Error, err);
                 }
                 self.ai_test = Some(data);
+            }
+            Pending::AiConfig => {
+                let ai_val = data.get("ai").cloned().unwrap_or(data);
+                if let Ok(parsed) = serde_json::from_value::<AiConfig>(ai_val) {
+                    self.apply_ai_config(parsed);
+                }
+            }
+            Pending::AiCalls => {
+                self.ai_calls_loading = false;
+                if let Ok(res) = serde_json::from_value::<AiCallsResponse>(data) {
+                    self.ai_calls = res.items;
+                    self.ai_calls_total = res.total;
+                    self.ai_stats = res.stats;
+                    let still_there = self.ai_selected_call.as_ref().map(|id| self.ai_calls.iter().any(|c| &c.call_id == id)).unwrap_or(false);
+                    if !still_there && self.ai_live.is_none() {
+                        self.ai_selected_call = self.ai_calls.first().map(|c| c.call_id.clone());
+                        self.ai_call_detail = None;
+                        if let Some(id) = self.ai_selected_call.clone() {
+                            self.ai_detail_loading = true;
+                            self.send("ai_call_detail", json!({"call_id": id}), Pending::AiCallDetail);
+                        }
+                    }
+                }
+            }
+            Pending::AiCallDetail => {
+                self.ai_detail_loading = false;
+                if let Ok(rec) = serde_json::from_value::<AiCallRecord>(data) {
+                    self.ai_call_detail = Some(rec);
+                }
+            }
+            Pending::AiCallsClear => {
+                self.ai_clear_confirm = false;
+                self.ai_calls.clear();
+                self.ai_calls_total = 0;
+                self.ai_call_detail = None;
+                self.ai_selected_call = None;
+                self.ai_live = None;
+                if let Some(st) = data.get("stats").cloned() {
+                    if let Ok(u) = serde_json::from_value::<AiUsage>(st) {
+                        self.ai_stats = u;
+                    }
+                }
+                let removed = data["removed"].as_u64().unwrap_or(0);
+                self.ai_manage_msg = format!("已清空 {} 条 AI 调用记录", removed);
+                self.toast(ToastKind::Success, format!("已清空 {} 条 AI 调用记录", removed));
+                self.push_log(LogLevel::Info, format!("AI 调用历史已清空（{} 条）", removed));
+            }
+            Pending::AiSiteSave => {
+                let was_new = self.ai_creating_site;
+                self.ai_creating_site = false;
+                let ai_val = data.get("ai").cloned().unwrap_or(data);
+                if let Ok(parsed) = serde_json::from_value::<AiConfig>(ai_val) {
+                    if was_new {
+                        if let Some(last) = parsed.sites.last() {
+                            self.ai_site_sel = last.id.clone();
+                        }
+                    }
+                    self.apply_ai_config(parsed);
+                    self.populate_site_form(true);
+                }
+                self.ai_manage_msg = "站点已保存".into();
+                self.toast(ToastKind::Success, "AI 站点已保存");
+                self.refresh_status();
+            }
+            Pending::AiSiteDelete => {
+                let ai_val = data.get("ai").cloned().unwrap_or(data);
+                if let Ok(parsed) = serde_json::from_value::<AiConfig>(ai_val) {
+                    self.apply_ai_config(parsed);
+                    self.populate_site_form(true);
+                }
+                self.ai_confirm_delete_site = None;
+                self.ai_manage_msg = "站点已删除".into();
+                self.toast(ToastKind::Success, "AI 站点已删除");
+                self.refresh_status();
+            }
+            Pending::AiSiteActivate => {
+                let ai_val = data.get("ai").cloned().unwrap_or(data);
+                if let Ok(parsed) = serde_json::from_value::<AiConfig>(ai_val) {
+                    self.apply_ai_config(parsed);
+                    self.populate_site_form(true);
+                }
+                self.ai_manage_msg = "已切换当前 AI 站点".into();
+                self.toast(ToastKind::Success, "已切换当前 AI 站点");
+                self.refresh_status();
+            }
+            Pending::AiKeyAdd | Pending::AiKeyDelete | Pending::AiKeyActivate => {
+                let ai_val = data.get("ai").cloned().unwrap_or(data);
+                if let Ok(parsed) = serde_json::from_value::<AiConfig>(ai_val) {
+                    self.apply_ai_config(parsed);
+                }
+                if matches!(kind, Pending::AiKeyAdd) {
+                    self.ai_new_key_name.clear();
+                    self.ai_new_key_value.clear();
+                }
+                self.ai_manage_msg = "API Key 已更新".into();
+                self.toast(ToastKind::Success, "API Key 已更新");
+                self.refresh_status();
+            }
+            Pending::AiModelAdd | Pending::AiModelDelete | Pending::AiModelActivate => {
+                let ai_val = data.get("ai").cloned().unwrap_or(data);
+                if let Ok(parsed) = serde_json::from_value::<AiConfig>(ai_val) {
+                    self.apply_ai_config(parsed);
+                }
+                if matches!(kind, Pending::AiModelAdd) {
+                    self.ai_new_model_id.clear();
+                    self.ai_new_model_name.clear();
+                    self.ai_new_model_price_in.clear();
+                    self.ai_new_model_price_out.clear();
+                }
+                self.ai_manage_msg = "模型列表已更新".into();
+                self.toast(ToastKind::Success, "模型列表已更新");
+                self.refresh_status();
+            }
+            Pending::AiModelsFetch => {
+                self.ai_models_fetching = false;
+                if let Some(cfg) = data.get("config").cloned() {
+                    if let Ok(parsed) = serde_json::from_value::<AiConfig>(cfg) {
+                        self.apply_ai_config(parsed);
+                    }
+                }
+                self.ai_models_fetched = data["models"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+                let count = data["count"].as_u64().unwrap_or(0);
+                let added = data["added"].as_u64().unwrap_or(0);
+                self.ai_models_fetch_msg = format!("已从站点获取 {} 个模型，新增 {} 个到列表", count, added);
+                self.ai_manage_msg = self.ai_models_fetch_msg.clone();
+                self.toast(ToastKind::Success, self.ai_models_fetch_msg.clone());
+                self.push_log(LogLevel::Success, format!("获取模型列表成功：{} 个（新增 {}）", count, added));
+                self.refresh_status();
             }
             Pending::Bank => {
                 if let Ok(bank) = serde_json::from_value::<BankData>(data) {
@@ -1457,7 +1823,110 @@ impl TtlxApp {
                     }
                 }
             }
-            "config_updated" | "bank_updated" => {}
+            "ai_call_start" => {
+                self.ai_live = Some(AiLive {
+                    call_id: data["call_id"].as_str().unwrap_or("").to_string(),
+                    purpose: data["purpose"].as_str().unwrap_or("chat").to_string(),
+                    site_name: data["site_name"].as_str().unwrap_or("").to_string(),
+                    model: data["model"].as_str().unwrap_or("").to_string(),
+                    started_at: data["started_at"].as_str().unwrap_or("").to_string(),
+                    started: Some(Instant::now()),
+                    preview: data["preview"].as_str().unwrap_or("").to_string(),
+                    status: "streaming".into(),
+                    ..Default::default()
+                });
+                self.ai_selected_call = None;
+                self.ai_call_detail = None;
+            }
+            "ai_reasoning_delta" => {
+                let cid = data["call_id"].as_str().unwrap_or("");
+                if let Some(live) = self.ai_live.as_mut() {
+                    if live.call_id == cid {
+                        live.reasoning.push_str(data["text"].as_str().unwrap_or(""));
+                    }
+                }
+            }
+            "ai_content_delta" => {
+                let cid = data["call_id"].as_str().unwrap_or("");
+                if let Some(live) = self.ai_live.as_mut() {
+                    if live.call_id == cid {
+                        live.content.push_str(data["text"].as_str().unwrap_or(""));
+                    }
+                }
+            }
+            "ai_call_reset" => {
+                let cid = data["call_id"].as_str().unwrap_or("");
+                if let Some(live) = self.ai_live.as_mut() {
+                    if live.call_id == cid {
+                        live.reasoning.clear();
+                        live.content.clear();
+                        live.total_tokens = 0;
+                        live.cost = 0.0;
+                        live.status = "streaming".into();
+                    }
+                }
+            }
+            "ai_usage" => {
+                let cid = data["call_id"].as_str().unwrap_or("");
+                if let Some(live) = self.ai_live.as_mut() {
+                    if live.call_id == cid {
+                        live.prompt_tokens = data["prompt_tokens"].as_u64().unwrap_or(0);
+                        live.completion_tokens = data["completion_tokens"].as_u64().unwrap_or(0);
+                        live.reasoning_tokens = data["reasoning_tokens"].as_u64().unwrap_or(0);
+                        live.total_tokens = data["total_tokens"].as_u64().unwrap_or(0);
+                        live.cost = data["cost"].as_f64().unwrap_or(0.0);
+                        live.usage_estimated = data["usage_estimated"].as_bool().unwrap_or(false);
+                    }
+                }
+            }
+            "ai_call_end" => {
+                let cid = data["call_id"].as_str().unwrap_or("").to_string();
+                let status = data["status"].as_str().unwrap_or("ok").to_string();
+                let error = data["error"].as_str().unwrap_or("").to_string();
+                let mut log_line = String::new();
+                if let Some(live) = self.ai_live.as_mut() {
+                    if live.call_id == cid {
+                        live.status = status.clone();
+                        live.error = error.clone();
+                        live.latency_ms = data["latency_ms"].as_u64().unwrap_or(0);
+                        live.first_token_ms = data["first_token_ms"].as_u64();
+                        if data["total_tokens"].as_u64().is_some() {
+                            live.prompt_tokens = data["prompt_tokens"].as_u64().unwrap_or(live.prompt_tokens);
+                            live.completion_tokens = data["completion_tokens"].as_u64().unwrap_or(live.completion_tokens);
+                            live.reasoning_tokens = data["reasoning_tokens"].as_u64().unwrap_or(live.reasoning_tokens);
+                            live.total_tokens = data["total_tokens"].as_u64().unwrap_or(live.total_tokens);
+                            live.cost = data["cost"].as_f64().unwrap_or(live.cost);
+                            live.usage_estimated = data["usage_estimated"].as_bool().unwrap_or(live.usage_estimated);
+                        }
+                        live.finish_reason = data["finish_reason"].as_str().unwrap_or("").to_string();
+                        if !data["model"].as_str().unwrap_or("").is_empty() {
+                            live.model = data["model"].as_str().unwrap_or("").to_string();
+                        }
+                        log_line = format!(
+                            "AI 调用{} · {} · {} · {} ms · {} tokens",
+                            if status == "ok" { "完成" } else { "失败" },
+                            ai_purpose_label(&live.purpose),
+                            if live.model.is_empty() { "—" } else { &live.model },
+                            live.latency_ms,
+                            live.total_tokens
+                        );
+                    }
+                }
+                if !log_line.is_empty() {
+                    if status == "ok" {
+                        self.push_log(LogLevel::Info, log_line);
+                    } else {
+                        self.push_log(LogLevel::Error, format!("{}：{}", log_line, error));
+                    }
+                }
+                self.refresh_ai_calls();
+            }
+            "config_updated" => {
+                if let Ok(parsed) = serde_json::from_value::<AiConfig>(data["ai"].clone()) {
+                    self.apply_ai_config(parsed);
+                }
+            }
+            "bank_updated" => {}
             _ => {}
         }
     }
@@ -1560,17 +2029,9 @@ impl TtlxApp {
     }
 
     fn save_settings(&mut self) {
-        let mut ai = json!({
-            "provider": self.cfg_provider,
-            "base_url": self.cfg_base_url.trim(),
-            "model": self.cfg_model.trim(),
-            "timeout": self.cfg_timeout,
-        });
-        if !self.cfg_api_key.trim().is_empty() {
-            ai["api_key"] = json!(self.cfg_api_key.trim());
-        }
+        // AI sites/keys/models are managed through the dedicated AI commands
+        // (AI 监控 page); settings only persists client/agent defaults.
         let patch = json!({
-            "ai": ai,
             "client": {"default_total": self.cfg_total},
             "agent": {"mode": self.cfg_mode, "auto_answer": self.cfg_auto},
         });
@@ -1583,6 +2044,7 @@ impl TtlxApp {
         }
         self.testing_ai = true;
         self.ai_test = None;
+        let site_id = if self.ai_test_site_id.is_empty() { self.ai_config.active_site.clone() } else { self.ai_test_site_id.clone() };
         let mut settings = json!({
             "provider": self.cfg_provider,
             "base_url": self.cfg_base_url.trim(),
@@ -1590,6 +2052,9 @@ impl TtlxApp {
             "timeout": self.cfg_timeout,
             "max_retries": 0,
         });
+        if !site_id.is_empty() {
+            settings["site_id"] = json!(site_id);
+        }
         if !self.cfg_api_key.trim().is_empty() {
             settings["api_key"] = json!(self.cfg_api_key.trim());
         }
@@ -2024,6 +2489,7 @@ impl TtlxApp {
                 let items = [
                     (Tab::Overview, "总览", "Overview", ACCENT_LIGHT),
                     (Tab::Smart, "智能答题", "Agent", GREEN),
+                    (Tab::Ai, "AI 监控", "AI", CYAN),
                     (Tab::Bank, "题库", "Bank", VIOLET),
                     (Tab::Tools, "工具箱", "Tools", PINK),
                     (Tab::Settings, "设置", "Settings", AMBER),
@@ -2079,6 +2545,7 @@ impl TtlxApp {
         let (title, subtitle) = match self.tab {
             Tab::Overview => ("工作台总览", "客户端、题库与 AI 引擎的运行概况"),
             Tab::Smart => ("智能答题", "扫描题目 → 题库 / AI 解题 → 写入客户端 → 落盘校验"),
+            Tab::Ai => ("AI 监控", "思考日志 · 耗时与 token · 调用历史 · 站点 / Key / 模型管理"),
             Tab::Mysql => ("MySQL 实操", "读取 WLKS / TTLX 练习题目 · 分步参考解答 · 本地 MySQL 练习台"),
             Tab::Bank => ("练习题库", "来自历史练习记录的题干、答案与解析"),
             Tab::Tools => ("工具箱", "Edge 练习兼容 · TTLX 配置解码 / 还原"),
@@ -3256,6 +3723,9 @@ impl eframe::App for TtlxApp {
             self.wlks_auto_loaded = true;
             self.refresh_wlks();
         }
+        if self.tab == Tab::Ai && self.connected && self.last_ai_refresh.elapsed() > Duration::from_secs(3) {
+            self.refresh_ai_calls();
+        }
         self.render_sidebar_light(ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin { left: 28.0, right: 28.0, top: 20.0, bottom: 18.0 }))
@@ -3265,6 +3735,7 @@ impl eframe::App for TtlxApp {
                 match self.tab {
                     Tab::Overview => self.render_overview_light(ui),
                     Tab::Smart => self.render_smart_light(ui),
+                    Tab::Ai => self.render_ai_light(ui),
                     Tab::Mysql => self.render_mysql_light(ui),
                     Tab::Bank => self.render_bank_light(ui),
                     Tab::Tools => self.render_tools_light(ui),
@@ -3273,8 +3744,9 @@ impl eframe::App for TtlxApp {
                 }
             });
         self.render_toast_light(ctx);
-        if self.running || self.toast.is_some() || self.testing_ai {
-            ctx.request_repaint_after(Duration::from_millis(120));
+        let ai_streaming = self.ai_live.as_ref().map(|l| l.status == "streaming").unwrap_or(false);
+        if self.running || self.toast.is_some() || self.testing_ai || ai_streaming {
+            ctx.request_repaint_after(Duration::from_millis(80));
         } else {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
@@ -3540,4 +4012,5 @@ include!("light_ui.rs");
 include!("light_ui_pages.rs");
 include!("light_ui_tools.rs");
 include!("light_ui_flat.rs");
+include!("light_ui_ai.rs");
 include!("light_ui_mysql.rs");

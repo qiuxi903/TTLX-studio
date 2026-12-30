@@ -15,6 +15,7 @@ from typing import Any, Callable
 from . import __version__
 from . import ai as ai_module
 from .ai import AICache, AIError
+from .ai_log import AICallLogger
 from .automation import AutomationError, CancelledError, TTLXClient
 from .bank import Bank, build_bank, empty_bank, save_bank
 from .codec import TTLXCodecError, codec_encode, codec_open
@@ -94,6 +95,8 @@ class Agent:
             self.migration = {"migrated": False, "error": str(exc)}
             self.storage = None
         self.ai_cache = AICache(db=self.storage) if self.storage is not None else AICache()
+        self.ai_log = AICallLogger(self.storage)
+        ai_module.configure_ai(sink=self._ai_event, logger=self.ai_log)
         self.cancel_event = threading.Event()
         self.edge_guard = EdgeGuard(
             lambda event, payload: self.emit(event, payload),
@@ -120,6 +123,9 @@ class Agent:
         self._meta: dict[str, Any] = {}
 
     # ------------------------------------------------------------------ helpers
+    def _ai_event(self, event: str, payload: dict[str, Any]) -> None:
+        self.emit(event, payload)
+
     def _run_ai_answer_index(self) -> dict[str, dict[str, Any]]:
         """Find question metadata in older run artifacts.
 
@@ -228,6 +234,10 @@ class Agent:
                 self.edge_guard.emergency_resume()
             except Exception:
                 pass
+        try:
+            ai_module.configure_ai(None, None)
+        except Exception:
+            pass
 
     def _ensure_guard_inactive(self) -> None:
         if self.edge_guard.active:
@@ -365,6 +375,10 @@ class Agent:
                 "model": ai.get("model"),
                 "api_key_set": bool(ai.get("api_key")),
                 "api_key_hint": self.config.public()["ai"].get("api_key_hint", ""),
+                "site_id": ai.get("active_site"),
+                "site_name": str((self.config.ai_site() or {}).get("name") or ""),
+                "sites": len(self.config.ai.get("sites") or []),
+                "usage": self.ai_log.stats(),
             },
             "saved_reader": {"available": reader_ok, "message": reader_msg},
             "legacy_dir": str(legacy_dir()),
@@ -413,18 +427,123 @@ class Agent:
         return public
 
     def test_ai(self, settings: dict[str, Any] | None = None) -> dict[str, Any]:
-        cfg = dict(self.config.ai)
-        if settings:
-            for k, v in settings.items():
-                if k == "api_key" and (not v or str(v) in {"已保存", "********"}):
-                    continue
-                if k in {"api_key_set", "api_key_hint"}:
-                    continue
-                cfg[k] = v
+        """Test one site/key/model.  Unsaved overrides (base_url, model, a new
+        api_key) are accepted so the UI can test before saving."""
+        overrides = dict(settings or {})
+        site_id = str(overrides.pop("site_id", "") or "") or None
+        key_id = str(overrides.pop("key_id", "") or "") or None
+        cfg = self.config.ai_settings_for(site_id, key_id)
+        for k, v in overrides.items():
+            if k == "api_key" and (not v or str(v) in {"已保存", "********"}):
+                continue
+            if k in {"api_key_set", "api_key_hint", "site_name"}:
+                continue
+            cfg[k] = v
         try:
-            return self.ai_tester(cfg)
+            if self.ai_tester is ai_module.test_connection:
+                with ai_module.call_context(purpose="test", preview="连接测试"):
+                    result = self.ai_tester(cfg)
+            else:
+                result = self.ai_tester(cfg)
         except AIError as exc:
             return {"ok": False, "error": str(exc), "status": exc.status}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        if isinstance(result, dict):
+            result = dict(result)
+            result.setdefault("site_id", cfg.get("site_id") or "")
+            result.setdefault("site_name", cfg.get("site_name") or "")
+        return result
+
+    # ------------------------------------------------------------------ AI management / monitoring
+    def ai_config(self) -> dict[str, Any]:
+        return self.config.ai_public()
+
+    def _ai_config_changed(self) -> dict[str, Any]:
+        public = self.config.public()
+        self.emit("config_updated", public)
+        return public["ai"]
+
+    def ai_site_save(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.config.ai_site_save(payload or {})
+        return self._ai_config_changed()
+
+    def ai_site_delete(self, site_id: str) -> dict[str, Any]:
+        self.config.ai_site_delete(str(site_id or ""))
+        return self._ai_config_changed()
+
+    def ai_site_activate(self, site_id: str) -> dict[str, Any]:
+        self.config.ai_site_activate(str(site_id or ""))
+        return self._ai_config_changed()
+
+    def ai_key_add(self, site_id: str, name: str, key: str) -> dict[str, Any]:
+        self.config.ai_key_add(str(site_id or ""), str(name or ""), str(key or ""))
+        return self._ai_config_changed()
+
+    def ai_key_delete(self, site_id: str, key_id: str) -> dict[str, Any]:
+        self.config.ai_key_delete(str(site_id or ""), str(key_id or ""))
+        return self._ai_config_changed()
+
+    def ai_key_activate(self, site_id: str, key_id: str) -> dict[str, Any]:
+        self.config.ai_key_activate(str(site_id or ""), str(key_id or ""))
+        return self._ai_config_changed()
+
+    def ai_key_rename(self, site_id: str, key_id: str, name: str) -> dict[str, Any]:
+        self.config.ai_key_rename(str(site_id or ""), str(key_id or ""), str(name or ""))
+        return self._ai_config_changed()
+
+    def ai_model_add(self, site_id: str, model_id: str, name: str = "", price_in: Any = 0, price_out: Any = 0) -> dict[str, Any]:
+        self.config.ai_model_add(str(site_id or ""), str(model_id or ""), str(name or ""), price_in, price_out)
+        return self._ai_config_changed()
+
+    def ai_model_delete(self, site_id: str, model_id: str) -> dict[str, Any]:
+        self.config.ai_model_delete(str(site_id or ""), str(model_id or ""))
+        return self._ai_config_changed()
+
+    def ai_model_activate(self, site_id: str, model_id: str) -> dict[str, Any]:
+        self.config.ai_model_activate(str(site_id or ""), str(model_id or ""))
+        return self._ai_config_changed()
+
+    def ai_models_fetch(self, site_id: str | None = None, key_id: str | None = None) -> dict[str, Any]:
+        site = self.config.ai_site(site_id)
+        if not site:
+            raise AgentError("找不到 AI 站点")
+        cfg = self.config.ai_settings_for(site.get("id"), key_id)
+        if not str(cfg.get("base_url") or "").strip():
+            raise AgentError("请先填写该站点的接口地址（Base URL）")
+        result = ai_module.list_models(cfg)
+        ids = [str(m) for m in result.get("models") or []]
+        merged = self.config.ai_models_merge(str(site.get("id") or ""), ids)
+        self._ai_config_changed()
+        return {
+            "ok": True,
+            "site_id": site.get("id"),
+            "models": ids,
+            "count": len(ids),
+            "added": merged.get("added", 0),
+            "total": merged.get("total", 0),
+            "endpoint": result.get("endpoint"),
+            "latency_ms": result.get("latency_ms", 0),
+            "config": self.config.ai_public(),
+        }
+
+    def ai_calls(self, limit: int = 60, offset: int = 0, purpose: str = "") -> dict[str, Any]:
+        data = self.ai_log.list(limit=limit, offset=offset, purpose=purpose)
+        data["stats"] = self.ai_log.stats()
+        return data
+
+    def ai_stats(self) -> dict[str, Any]:
+        return self.ai_log.stats()
+
+    def ai_call_detail(self, call_id: str) -> dict[str, Any]:
+        item = self.ai_log.detail(str(call_id or ""))
+        if item is None:
+            raise AgentError(f"找不到 AI 调用记录: {call_id}")
+        return item
+
+    def ai_calls_clear(self) -> dict[str, Any]:
+        removed = self.ai_log.clear()
+        return {"removed": removed, "stats": self.ai_log.stats()}
 
     def get_bank(self) -> dict[str, Any]:
         bank = self._require_bank()
@@ -691,7 +810,7 @@ class Agent:
             f"【题目】\n{record.get('stem') or ''}\n\n【当前数据库结构】\n{schema}"
             f"{template_block}\n"
         )
-        analysis_settings = dict(self.config.ai)
+        analysis_settings = dict(self.config.ai_settings_for())
         try:
             analysis_timeout = float(analysis_settings.get("timeout") or 60)
         except (TypeError, ValueError):
@@ -700,10 +819,11 @@ class Agent:
         # multi-thousand-token MySQL guide; only this long-form call is extended.
         analysis_settings["timeout"] = max(analysis_timeout, WLKS_ANALYSIS_TIMEOUT_SECONDS)
         try:
-            content, meta = ai_module.chat_completion(
-                [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                analysis_settings, max_tokens=WLKS_ANALYSIS_MAX_TOKENS,
-            )
+            with ai_module.call_context(purpose="mysql", preview=str(record.get("stem") or "")[:200]):
+                content, meta = ai_module.chat_completion(
+                    [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                    analysis_settings, max_tokens=WLKS_ANALYSIS_MAX_TOKENS,
+                )
         except AIError as exc:
             raise AgentError(str(exc)) from exc
         truncated = bool(meta.get("truncated"))

@@ -371,73 +371,44 @@ impl TtlxApp {
     fn render_settings_light(&mut self, ui: &mut egui::Ui) {
         let mut save_clicked = false;
         let mut test_clicked = false;
+        let active_site = self.ai_config.sites.iter().find(|s| s.id == self.ai_config.active_site).cloned();
+        let site_count = self.ai_config.sites.len();
         egui::ScrollArea::vertical().id_source("settings_scroll_light").auto_shrink([false, false]).show(ui, |ui| {
             card_frame().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("AI 模型").size(17.0).strong().color(TEXT));
+                    ui.label(RichText::new("AI 站点与模型").size(17.0).strong().color(TEXT));
                     chip(ui, "OpenAI 兼容接口", CYAN);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if l_secondary_btn(ui, "DeepSeek 预设", 112.0).clicked() {
-                            self.cfg_provider = "deepseek".into();
-                            self.cfg_base_url = "https://api.deepseek.com/v1".into();
-                            self.cfg_model = "deepseek-chat".into();
-                        }
-                        if l_secondary_btn(ui, "Ollama 本地预设", 132.0).clicked() {
-                            self.cfg_provider = "ollama".into();
-                            self.cfg_base_url = "http://127.0.0.1:11434/v1".into();
-                            self.cfg_model = "qwen2.5:7b".into();
+                        if l_primary_btn(ui, "打开 AI 监控 / 管理", ACCENT, 164.0).clicked() {
+                            self.tab = Tab::Ai;
                         }
                     });
                 });
                 ui.add_space(6.0);
-                ui.label(RichText::new("题库未命中的题目会调用这里配置的大模型。支持 DeepSeek、OpenAI 及任意 OpenAI 兼容服务（含本地 Ollama / vLLM）。").size(12.5).color(TEXT_SOFT));
+                ui.label(RichText::new("支持多站点、多 Key、多模型；题库未命中的题目会自动调用当前启用的站点与模型。站点、Key、模型、单价和模型列表都在「AI 监控」页管理。").size(12.5).color(TEXT_SOFT));
                 ui.add_space(12.0);
-                egui::Grid::new("ai_settings_grid_light").num_columns(2).spacing([18.0, 12.0]).show(ui, |ui| {
-                    ui.label(RichText::new("服务商").size(13.0).color(MUTED));
-                    egui::ComboBox::from_id_source("ai_provider_light")
-                        .selected_text(RichText::new(match self.cfg_provider.as_str() { "deepseek" => "DeepSeek", "ollama" => "Ollama 本地", "openai" => "OpenAI", _ => "OpenAI 兼容 / 自定义" }).color(TEXT))
-                        .width(260.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.cfg_provider, "deepseek".to_string(), "DeepSeek");
-                            ui.selectable_value(&mut self.cfg_provider, "openai".to_string(), "OpenAI");
-                            ui.selectable_value(&mut self.cfg_provider, "ollama".to_string(), "Ollama 本地");
-                            ui.selectable_value(&mut self.cfg_provider, "custom".to_string(), "OpenAI 兼容 / 自定义");
-                        });
-                    ui.end_row();
-
-                    ui.label(RichText::new("接口地址").size(13.0).color(MUTED));
-                    ui.add(egui::TextEdit::singleline(&mut self.cfg_base_url).hint_text("https://api.deepseek.com/v1").desired_width(420.0).margin(egui::Margin::symmetric(10.0, 7.0)));
-                    ui.end_row();
-
-                    ui.label(RichText::new("模型名称").size(13.0).color(MUTED));
-                    ui.add(egui::TextEdit::singleline(&mut self.cfg_model).hint_text("deepseek-chat").desired_width(420.0).margin(egui::Margin::symmetric(10.0, 7.0)));
-                    ui.end_row();
-
-                    ui.label(RichText::new("API Key").size(13.0).color(MUTED));
-                    ui.vertical(|ui| {
-                        let hint = if self.cfg_key_set { format!("已保存 {}，留空则保持不变", self.cfg_key_hint) } else { "sk-…（仅保存在本机 data/config.json）".to_string() };
-                        ui.add(egui::TextEdit::singleline(&mut self.cfg_api_key).password(true).hint_text(hint).desired_width(420.0).margin(egui::Margin::symmetric(10.0, 7.0)));
-                        if self.cfg_key_set {
-                            ui.label(RichText::new("为避免泄露，已保存的密钥不会回显到界面。").size(11.0).color(FAINT));
-                        }
-                    });
-                    ui.end_row();
-
-                    ui.label(RichText::new("请求超时").size(13.0).color(MUTED));
-                    ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut self.cfg_timeout).range(5.0..=300.0).speed(1.0));
-                        ui.label(RichText::new("秒").size(12.5).color(MUTED));
-                    });
-                    ui.end_row();
-                });
+                match &active_site {
+                    Some(site) => {
+                        l_info_row(ui, "当前站点", &format!("{}（共 {} 个站点）", site.name, site_count), TEXT);
+                        l_info_row(ui, "接口地址", &site.base_url, MUTED);
+                        l_info_row(ui, "当前模型", if site.default_model.is_empty() { "—" } else { &site.default_model }, ACCENT_LIGHT);
+                        let key = site.keys.iter().find(|k| k.id == site.active_key).or_else(|| site.keys.first());
+                        l_info_row(ui, "API Key", &match key { Some(k) if k.api_key_set => format!("{} · 已保存（共 {} 个 Key）", k.api_key_hint, site.keys.len()), Some(_) => "已添加但为空".into(), None => "未设置".into() }, if key.map(|k| k.api_key_set).unwrap_or(false) { GREEN } else { AMBER });
+                        l_info_row(ui, "流式思考日志", if site.stream { "已开启（实时显示思考过程）" } else { "已关闭" }, if site.stream { GREEN } else { MUTED });
+                        l_info_row(ui, "模型数量", &format!("{} 个（含单价设置）", site.models.len()), TEXT_SOFT);
+                    }
+                    None => {
+                        ui.label(RichText::new("正在读取 AI 站点配置…").color(MUTED));
+                    }
+                }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if l_outline_accent_btn(ui, if self.testing_ai { "测试中…" } else { "测试 AI 连接" }, 150.0).clicked() {
+                    if l_outline_accent_btn(ui, if self.testing_ai { "测试中…" } else { "测试当前站点连接" }, 158.0).clicked() {
                         test_clicked = true;
                     }
-                    if l_primary_btn(ui, "保存设置", ACCENT, 124.0).clicked() {
-                        save_clicked = true;
+                    if l_secondary_btn(ui, "管理站点 / Key / 模型", 168.0).clicked() {
+                        self.tab = Tab::Ai;
                     }
                 });
                 if let Some(result) = &self.ai_test {
@@ -445,7 +416,7 @@ impl TtlxApp {
                     if result["ok"].as_bool().unwrap_or(false) {
                         tinted_frame(GREEN_SOFT, GREEN_SOFT_BORDER).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.label(RichText::new(format!("连接成功 · {} ms · 模型回复：{}", result["latency_ms"], result["reply"].as_str().unwrap_or(""))).size(12.5).color(GREEN));
+                            ui.label(RichText::new(format!("连接成功 · {} ms · {} tokens · 模型回复：{}", result["latency_ms"], result["total_tokens"].as_u64().unwrap_or(0), result["reply"].as_str().unwrap_or(""))).size(12.5).color(GREEN));
                         });
                     } else {
                         tinted_frame(RED_SOFT, RED_SOFT_BORDER).show(ui, |ui| {
@@ -513,6 +484,7 @@ impl TtlxApp {
             self.save_settings();
         }
         if test_clicked {
+            self.ai_test_site_id = self.ai_config.active_site.clone();
             self.test_ai();
         }
     }
@@ -651,7 +623,12 @@ impl TtlxApp {
                     });
                 });
                 ui.add_space(8.0);
-                let releases: [(&str, &str, &[&str]); 8] = [
+                let releases: [(&str, &str, &[&str]); 9] = [
+                    ("v1.6.0", "2026-12-30", &[
+                        "新增独立「AI 监控」页：实时思考日志、首 token / 总耗时、输入 / 输出 / 思考 token 与可选费用估算",
+                        "完整的多站点 / 多 Key / 多模型管理，支持一键获取模型列表与每模型单价设置",
+                        "每次 AI 调用保存到本地 SQLite ai_calls（最近 1000 条），可筛选、查看思考全文与清空；不做 AI 聊天",
+                    ]),
                     ("v1.5.2", "2026-12-30", &[
                         "程序内接入新的 TTLX Studio 矢量 Logo：侧边栏、关于页与窗口图标统一替换",
                         "Logo 资源内嵌（256×256 / 640×200 透明 PNG + SVG 源文件），无需额外图片文件",

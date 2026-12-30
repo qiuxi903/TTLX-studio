@@ -1,6 +1,6 @@
 [package]
 name = "ttlx-studio-ui"
-version = "1.5.2"
+version = "1.6.0"
 edition = "2021"
 
 [[bin]]
@@ -18,3 +18,4 @@ opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = true
+

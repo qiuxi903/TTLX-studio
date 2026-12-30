@@ -243,7 +243,7 @@ def test_status_shape(env):
     tmp_path = env
     agent = Agent(config=_config(tmp_path), backend=FakeBackend([], tmp_path))
     st = agent.status()
-    assert st["version"] == "1.5.2" and st["bank"]["stats"]["questions"] == SYNTHETIC_COUNT
+    assert st["version"] == "1.6.0" and st["bank"]["stats"]["questions"] == SYNTHETIC_COUNT
     assert st["ai"]["ready"] is False and st["ai"]["api_key_set"] is False
     assert "client" in st and "saved_reader" in st
 

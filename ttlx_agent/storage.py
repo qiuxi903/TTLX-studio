@@ -32,7 +32,7 @@ from typing import Any, Iterable, Iterator
 
 from .paths import data_dir
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DB_FILENAME = "ttlx.db"
 BACKUP_KEEP = 10
 
@@ -335,6 +335,32 @@ _SCHEMA_STATEMENTS = (
         data_json TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS ai_calls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        call_id TEXT UNIQUE,
+        started_at TEXT,
+        finished_at TEXT,
+        site_id TEXT,
+        site_name TEXT,
+        model TEXT,
+        purpose TEXT,
+        status TEXT,
+        error TEXT,
+        latency_ms INTEGER NOT NULL DEFAULT 0,
+        first_token_ms INTEGER,
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        completion_tokens INTEGER NOT NULL DEFAULT 0,
+        reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        cost REAL NOT NULL DEFAULT 0,
+        usage_estimated INTEGER NOT NULL DEFAULT 0,
+        reasoning_text TEXT NOT NULL DEFAULT '',
+        content_text TEXT NOT NULL DEFAULT '',
+        request_preview TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_ai_calls_started ON ai_calls(started_at DESC)",
 )
 
 

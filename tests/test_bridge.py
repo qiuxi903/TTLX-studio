@@ -37,7 +37,7 @@ def test_bridge_ping_status_and_shutdown(tmp_path):
     assert any(e["event"] == "ready" for e in events)
     assert responses[1]["ok"] and responses[1]["data"]["pong"] is True
     st = responses[2]["data"]
-    assert responses[2]["ok"] and st["version"] == "1.5.2"
+    assert responses[2]["ok"] and st["version"] == "1.6.0"
     assert st["bank"]["stats"]["questions"] == 0
     assert isinstance(st["client"]["installed"], bool)
     bank = responses[3]["data"]
@@ -96,3 +96,59 @@ def test_bridge_toolbox_commands(tmp_path):
 
     assert decode_raw(target.read_bytes()).items == modified
     assert responses[14]["ok"] and responses[14]["data"]["bye"] is True
+
+
+def test_bridge_ai_management_commands(tmp_path):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            data = json.dumps({"object": "list", "data": [{"id": "model-b"}, {"id": "model-a"}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    httpd = HTTPServer(("127.0.0.1", 0), Handler)
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    env = dict(os.environ)
+    env.update({"TTLX_HOME": str(tmp_path), "TTLX_LEGACY_DIR": str(tmp_path / "_no_legacy"), "PYTHONPATH": str(ROOT), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+    try:
+        requests = "\n".join([
+            json.dumps({"id": 21, "cmd": "ai_config"}),
+            json.dumps({"id": 22, "cmd": "ai_site_save", "params": {"site": {"id": "s2", "name": "本地模拟", "base_url": f"http://127.0.0.1:{port}/v1"}}}),
+            json.dumps({"id": 23, "cmd": "ai_key_add", "params": {"site_id": "s2", "name": "测试 Key", "key": "sk-bridge-secret-0001"}}),
+            json.dumps({"id": 24, "cmd": "ai_models_fetch", "params": {"site_id": "s2"}}),
+            json.dumps({"id": 25, "cmd": "ai_model_add", "params": {"site_id": "s2", "model_id": "model-a", "price_in": 1.0, "price_out": 2.0}}),
+            json.dumps({"id": 26, "cmd": "ai_site_activate", "params": {"site_id": "s2"}}),
+            json.dumps({"id": 27, "cmd": "ai_model_activate", "params": {"site_id": "s2", "model_id": "model-a"}}),
+            json.dumps({"id": 28, "cmd": "ai_calls", "params": {"limit": 10}}),
+            json.dumps({"id": 29, "cmd": "ai_stats"}),
+            json.dumps({"id": 30, "cmd": "ai_calls_clear"}),
+            json.dumps({"id": 31, "cmd": "shutdown"}),
+        ]) + "\n"
+        cp = subprocess.run([sys.executable, "-u", "-m", "ttlx_agent", "bridge"], input=requests.encode("utf-8"), capture_output=True, cwd=str(ROOT), env=env, timeout=90)
+        assert cp.returncode == 0, cp.stderr.decode("utf-8", errors="replace")
+        msgs = [json.loads(l) for l in cp.stdout.decode("utf-8").splitlines() if l.strip()]
+        res = {m["id"]: m for m in msgs if m.get("type") == "response"}
+        assert res[21]["ok"] and len(res[21]["data"]["sites"]) == 1
+        assert res[22]["ok"] and len(res[22]["data"]["sites"]) == 2
+        assert res[23]["ok"] and "sk-bridge-secret-0001" not in json.dumps(res[23]["data"])
+        fetched = res[24]["data"]
+        assert res[24]["ok"] and fetched["models"] == ["model-a", "model-b"] and fetched["added"] == 2
+        assert res[25]["ok"] and any(m["price_in"] == 1.0 for m in res[25]["data"]["sites"][1]["models"])
+        assert res[26]["ok"] and res[26]["data"]["active_site"] == "s2"
+        assert res[27]["ok"] and res[27]["data"]["model"] == "model-a"
+        assert res[28]["ok"] and res[28]["data"]["total"] == 0 and res[28]["data"]["stats"]["calls"] == 0
+        assert res[29]["ok"] and res[29]["data"]["calls"] == 0
+        assert res[30]["ok"] and res[30]["data"]["removed"] == 0
+        assert res[31]["ok"]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
