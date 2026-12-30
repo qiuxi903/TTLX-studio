@@ -10,7 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const APP_TITLE: &str = "TTLX Studio · 智能练习助手";
-const APP_VERSION: &str = "1.6.0";
+const APP_VERSION: &str = "1.7.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -188,6 +188,7 @@ pub struct TtlxApp {
     progress_text: String,
     rows: BTreeMap<i64, Row>,
     selected_row: Option<i64>,
+    smart_detail_tab: u8,
     logs: Vec<LogItem>,
     verify_result: Option<VerifyResult>,
     last_report: Option<String>,
@@ -291,6 +292,7 @@ pub struct TtlxApp {
     ai_confirm_delete_site: Option<String>,
     ai_creating_site: bool,
     ai_test_site_id: String,
+    ai_tab: u8,
 
     // toolbox
     tool: ToolKind,
@@ -410,6 +412,7 @@ impl TtlxApp {
             progress_text: "尚未运行".into(),
             rows: BTreeMap::new(),
             selected_row: None,
+            smart_detail_tab: 0,
             logs: Vec::new(),
             verify_result: None,
             last_report: None,
@@ -507,6 +510,7 @@ impl TtlxApp {
             ai_confirm_delete_site: None,
             ai_creating_site: false,
             ai_test_site_id: String::new(),
+            ai_tab: 0,
             tool: initial_tool,
             guard: EdgeGuardStatus::default(),
             guard_starting: false,
@@ -4009,8 +4013,11 @@ fn run_status_color(status: &str) -> Color32 {
 }
 
 include!("light_ui.rs");
+include!("light_ui_kit.rs");
+include!("light_ui_smart.rs");
 include!("light_ui_pages.rs");
 include!("light_ui_tools.rs");
 include!("light_ui_flat.rs");
 include!("light_ui_ai.rs");
 include!("light_ui_mysql.rs");
+include!("light_ui_mysql_ui.rs");

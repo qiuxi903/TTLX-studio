@@ -6,8 +6,8 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ## 当前版本
 
-- **v1.6.0** · 新增独立「AI 监控」页：实时思考日志、耗时与 token / 费用统计、本地 SQLite 调用历史；完整的多站点 / 多 Key / 多模型管理、模型列表获取；AI 仍只用于自动答题与 MySQL 解析，不做聊天
-- 发行说明：[docs/release-notes-v1.6.0.md](docs/release-notes-v1.6.0.md)
+- **v1.7.0** · 重做「智能答题 / AI 监控 / MySQL 实操」三个工作页：统一紧凑工具栏与自适应双栏，智能答题合并详情与运行日志页签，AI 监控拆为实时 / 站点 / 历史三个子页，MySQL 的写入与校验结果固定在解答栏顶部
+- 发行说明：[docs/release-notes-v1.7.0.md](docs/release-notes-v1.7.0.md)
 - 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
 
 ### 从空白数据开始
@@ -23,6 +23,7 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 | 模块 | 说明 |
 | --- | --- |
 | 原生桌面端 | Rust `egui / eframe` 亮色 UI，八个页面：总览、智能答题、**AI 监控**、MySQL 实操、题库、工具箱、设置、关于；顶栏分别显示天天乐学与 WLKS 的运行状态 |
+| 工作区布局（v1.7.0） | 智能答题 / AI 监控 / MySQL 实操统一为「紧凑工具栏 + 自适应双栏」：主操作固定在右上角，模式用分段控件，分步操作单独一行；智能答题含「题目详情 / 运行日志」页签，AI 监控含「实时调用 / 站点与模型 / 调用历史」子页，MySQL 的写入确认、写入结果、回读校验与报告固定在解答栏顶部 |
 | 统一题库 | 按题目（而非试卷）组织；单选题按题干 + 正确选项合并来源，保留同一题干的不同选项变体；同时支持 MySQL 实操题。题库页支持搜索、分页、编辑、单题删除与全选批量删除 |
 | 本地存储 | **SQLite 单文件 `data\ttlx.db`**（WAL + 事务 + 结构版本 v2，含 `ai_calls` 调用记录）；旧 JSON 自动备份到 `data\backup-json-pre-sqlite-<时间>\` 后迁移并保留为只读备份；每日自动备份到 `data\backups\`，支持 `backup / backups / restore` 命令；`config.json` 与 `runs\` 报告仍为独立文件 |
 | AI 解题 | OpenAI 兼容接口（DeepSeek、OpenAI、Ollama、vLLM 等）；结构化答案、解析、速记；缓存、重试与致命错误熔断 |
@@ -192,6 +193,7 @@ ttlx-studio/
 ├─ bin/ttlx-studio.exe          发行包中的已编译 Rust 前端
 ├─ data/                       运行时数据（空白；除 README 外被忽略）
 ├─ runs/                       运行产物（自动创建并被忽略）
+├─ docs/release-notes-v1.7.0.md
 ├─ docs/release-notes-v1.6.0.md
 ├─ docs/release-notes-v1.5.2.md
 ├─ docs/release-notes-v1.5.1.md

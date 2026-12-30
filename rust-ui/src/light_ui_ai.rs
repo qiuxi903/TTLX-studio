@@ -1,5 +1,6 @@
-// v1.6.0: AI monitor page — live reasoning log, token/time/cost telemetry,
-// durable call history, and multi-site / multi-key / multi-model management.
+// v1.6.0: AI monitor page. v1.7.0: rebuilt as a tabbed workspace
+// (Live call / Sites & models / Call history) with a compact summary bar and
+// master-detail history.  State and bridge commands are unchanged.
 // Included from app.rs (shares private state and helpers).
 
 fn ai_purpose_color(purpose: &str) -> Color32 {
@@ -75,51 +76,43 @@ fn ai_purpose_label(purpose: &str) -> &'static str {
 
 impl TtlxApp {
     fn render_ai_light(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .id_source("ai_scroll_light")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                self.render_ai_inner_light(ui);
-            });
-    }
-
-    fn render_ai_inner_light(&mut self, ui: &mut egui::Ui) {
-        let stats = self.ai_stats.clone();
-        let live = self.ai_live.clone();
-        let calls = self.ai_calls.clone();
-        let detail = self.ai_call_detail.clone();
-        let selected = self.ai_selected_call.clone();
         let ai_cfg = self.ai_config.clone();
+        let stats = self.ai_stats.clone();
 
-        // ---------------- top bar ----------------
-        l_card(18.0).show(ui, |ui| {
+        // ---------------- active site summary ----------------
+        l_panel(16.0).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
+                l_badge(ui, "AI", CYAN);
                 let active = ai_cfg.sites.iter().find(|s| s.id == ai_cfg.active_site);
-                match active {
-                    Some(site) => {
-                        let key_ok = site.keys.iter().find(|k| k.id == site.active_key).or_else(|| site.keys.first()).map(|k| k.api_key_set).unwrap_or(false);
-                        ui.label(RichText::new("当前 AI 站点").size(12.4).color(MUTED));
-                        ui.label(RichText::new(format!("{} · {}", site.name, if site.default_model.is_empty() { "未选择模型" } else { &site.default_model })).size(14.0).strong().color(TEXT));
-                        chip(ui, if key_ok { "Key 已配置" } else { "缺少 Key" }, if key_ok { GREEN } else { AMBER });
-                        chip(ui, if site.stream { "流式思考" } else { "非流式" }, if site.stream { CYAN } else { MUTED });
+                ui.vertical(|ui| {
+                    match active {
+                        Some(site) => {
+                            let key_ok = site.keys.iter().find(|k| k.id == site.active_key).or_else(|| site.keys.first()).map(|k| k.api_key_set).unwrap_or(false);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&site.name).size(15.2).strong().color(TEXT));
+                                chip(ui, if site.default_model.is_empty() { "未选择模型" } else { &site.default_model }, ACCENT_LIGHT);
+                                chip(ui, if key_ok { "Key 已配置" } else { "缺少 Key" }, if key_ok { GREEN } else { AMBER });
+                                chip(ui, if site.stream { "流式思考" } else { "非流式" }, if site.stream { CYAN } else { MUTED });
+                            });
+                            ui.label(RichText::new(format!("{} · {}", ai_provider_label(&site.provider), if site.base_url.is_empty() { "未填写接口地址" } else { &site.base_url })).size(11.2).color(FAINT));
+                        }
+                        None => {
+                            ui.label(RichText::new("尚未配置 AI 站点").size(15.2).strong().color(AMBER));
+                            ui.label(RichText::new("到「站点与模型」新建站点并填写 Key、模型后即可用于自动答题与 MySQL 解析。").size(11.4).color(MUTED));
+                        }
                     }
-                    None => {
-                        ui.label(RichText::new("尚未配置 AI 站点").size(13.0).color(AMBER));
-                    }
-                }
+                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if l_secondary_btn(ui, "刷新", 70.0).clicked() {
-                        self.request_ai();
-                    }
-                    if l_outline_accent_btn(ui, if self.testing_ai { "测试中…" } else { "测试当前站点" }, 126.0).clicked() {
+                    if l_outline_accent_btn(ui, if self.testing_ai { "测试中…" } else { "测试当前站点" }, 124.0).clicked() {
                         self.ai_test_site_id = ai_cfg.active_site.clone();
                         self.test_ai();
                     }
+                    if l_secondary_btn(ui, "刷新", 64.0).clicked() {
+                        self.request_ai();
+                    }
                 });
             });
-            ui.add_space(4.0);
-            ui.label(RichText::new("AI 只用于自动答题与 MySQL 解析，不提供聊天。每次调用的思考过程、耗时与 token 用量都记录在本机 SQLite，可随时查看或清空。").size(12.0).color(FAINT));
         });
         ui.add_space(12.0);
 
@@ -132,13 +125,55 @@ impl TtlxApp {
         });
         ui.add_space(12.0);
 
-        // ---------------- live / latest call ----------------
-        l_card(18.0).show(ui, |ui| {
+        // ---------------- section tabs ----------------
+        let current = match self.ai_tab {
+            1 => "manage",
+            2 => "history",
+            _ => "live",
+        };
+        ui.horizontal(|ui| {
+            if let Some(v) = l_segmented(ui, "ai_page_tabs", &[("live", "实时调用"), ("manage", "站点与模型"), ("history", "调用历史")], current) {
+                self.ai_tab = match v.as_str() {
+                    "manage" => 1,
+                    "history" => 2,
+                    _ => 0,
+                };
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new("AI 只用于自动答题与 MySQL 解析 · 调用记录仅保存在本机").size(11.2).color(FAINT));
+            });
+        });
+        ui.add_space(10.0);
+
+        match self.ai_tab {
+            1 => {
+                egui::ScrollArea::vertical().id_source("ai_manage_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    self.render_ai_manage(ui, &ai_cfg);
+                });
+            }
+            2 => {
+                let calls = self.ai_calls.clone();
+                let detail = self.ai_call_detail.clone();
+                let selected = self.ai_selected_call.clone();
+                self.render_ai_history(ui, &calls, &detail, &selected);
+            }
+            _ => {
+                let live = self.ai_live.clone();
+                self.render_ai_live_tab(ui, &live);
+            }
+        }
+    }
+
+    /// Tab 1: live streaming reasoning + answer, side by side, filling the window.
+    fn render_ai_live_tab(&mut self, ui: &mut egui::Ui, live: &Option<AiLive>) {
+        let body_h = (ui.available_height() - 2.0).max(180.0);
+        l_panel(16.0).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            ui.set_min_height((body_h - 32.0).max(120.0));
             let is_streaming = live.as_ref().map(|l| l.status == "streaming").unwrap_or(false);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(if is_streaming { "实时思考日志" } else { "最近一次 AI 调用" }).size(16.0).strong().color(TEXT));
-                if let Some(l) = &live {
+                ui.label(RichText::new(if is_streaming { "实时思考日志" } else { "最近一次 AI 调用" }).size(15.2).strong().color(TEXT));
+                if let Some(l) = live {
                     chip(ui, ai_purpose_label(&l.purpose), ai_purpose_color(&l.purpose));
                     if is_streaming {
                         chip(ui, "● 正在生成", CYAN);
@@ -149,106 +184,94 @@ impl TtlxApp {
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if !is_streaming && !self.ai_calls.is_empty() && l_secondary_btn(ui, "查看全部历史", 104.0).clicked() {
-                        self.ai_selected_call = calls.first().map(|c| c.call_id.clone());
+                    if live.is_some() && !self.ai_calls.is_empty() && l_secondary_btn(ui, "查看全部历史", 104.0).clicked() {
+                        self.ai_tab = 2;
+                        self.ai_selected_call = self.ai_calls.first().map(|c| c.call_id.clone());
                     }
                 });
             });
-            ui.add_space(6.0);
-            match &live {
+            ui.add_space(10.0);
+
+            match live {
                 None => {
-                    tinted_frame(Color32::from_rgb(247, 248, 251), BORDER).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(RichText::new("还没有 AI 调用。启动「智能答题」或 MySQL AI 解析后，这里会实时显示模型的思考过程、回答内容、耗时与 token 用量。").size(12.6).color(MUTED));
+                    l_empty_state(ui, "AI", "还没有 AI 调用记录", "启动「智能答题」或 MySQL AI 解析后，这里会实时显示模型的思考过程、最终回答、耗时与 token 用量。", CYAN);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if l_secondary_btn(ui, "去智能答题", 104.0).clicked() {
+                            self.tab = Tab::Smart;
+                        }
+                        if l_secondary_btn(ui, "去 MySQL 实操", 110.0).clicked() {
+                            self.tab = Tab::Mysql;
+                        }
                     });
                 }
                 Some(l) => {
                     let elapsed = l.started.map(|s| s.elapsed().as_millis() as u64).unwrap_or(l.latency_ms);
                     let shown_ms = if l.status == "streaming" { elapsed } else { l.latency_ms };
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(format!("{} · {}", if l.site_name.is_empty() { "默认站点" } else { &l.site_name }, if l.model.is_empty() { "—" } else { &l.model })).size(12.6).strong().color(TEXT_SOFT));
-                        ui.label(RichText::new(format!("耗时 {}", fmt_ms(shown_ms))).size(12.4).color(MUTED));
-                        if let Some(ft) = l.first_token_ms {
-                            ui.label(RichText::new(format!("首 token {}", fmt_ms(ft))).size(12.4).color(MUTED));
-                        }
-                        if l.total_tokens > 0 {
-                            let est = if l.usage_estimated { "（估算）" } else { "" };
-                            ui.label(RichText::new(format!("token {}{}（输入 {} / 输出 {} / 思考 {}）", l.total_tokens, est, l.prompt_tokens, l.completion_tokens, l.reasoning_tokens)).size(12.4).color(MUTED));
-                        }
-                        if l.cost > 0.0 {
-                            ui.label(RichText::new(format!("费用 ≈ {}", fmt_cost(l.cost))).size(12.4).color(AMBER));
-                        }
-                    });
-                    if !l.preview.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(format!("题目：{}", truncate_chars(&l.preview, 120))).size(12.0).color(FAINT));
-                    }
-                    ui.add_space(8.0);
-                    // Reasoning block
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("思考过程").size(12.8).strong().color(VIOLET));
-                        ui.label(RichText::new(if l.reasoning.is_empty() { "模型尚未返回思考内容（非推理模型不会输出）" } else { "模型返回的 reasoning_content，实时流式显示" }).size(11.6).color(FAINT));
-                    });
-                    ui.add_space(3.0);
-                    egui::Frame::none()
-                        .fill(VIOLET_SOFT)
-                        .rounding(egui::Rounding::same(9.0))
-                        .inner_margin(egui::Margin::same(10.0))
-                        .stroke(Stroke::new(1.0_f32, VIOLET_SOFT_BORDER))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            let mut text = l.reasoning.clone();
-                            if text.is_empty() && l.status == "streaming" { text = "等待模型开始思考…".into(); }
-                            egui::ScrollArea::vertical().id_source("ai_live_reasoning").max_height(150.0).stick_to_bottom(true).show(ui, |ui| {
-                                ui.add(egui::Label::new(RichText::new(if text.is_empty() { "（无思考内容）" } else { &text }).size(12.4).color(TEXT_SOFT)).wrap());
-                            });
-                        });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("回答内容").size(12.8).strong().color(GREEN));
-                        if l.status == "error" {
-                            ui.label(RichText::new("调用失败").size(11.6).color(RED));
-                        } else {
-                            ui.label(RichText::new("最终输出（自动答题为 JSON，MySQL 解析为方案 JSON）").size(11.6).color(FAINT));
-                        }
-                    });
-                    ui.add_space(3.0);
-                    egui::Frame::none()
-                        .fill(Color32::from_rgb(247, 250, 248))
-                        .rounding(egui::Rounding::same(9.0))
-                        .inner_margin(egui::Margin::same(10.0))
-                        .stroke(Stroke::new(1.0_f32, GREEN_SOFT_BORDER))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            if l.status == "error" && !l.error.is_empty() {
-                                ui.add(egui::Label::new(RichText::new(format!("错误：{}", l.error)).size(12.4).color(RED)).wrap());
-                            } else {
-                                let mut text = l.content.clone();
-                                if text.is_empty() && l.status == "streaming" { text = "等待模型生成回答…".into(); }
-                                egui::ScrollArea::vertical().id_source("ai_live_content").max_height(130.0).stick_to_bottom(true).show(ui, |ui| {
-                                    ui.add(egui::Label::new(RichText::new(if text.is_empty() { "（尚无输出）" } else { &text }).size(12.4).color(TEXT_SOFT)).wrap());
-                                });
+                    l_inset().show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(format!("{} · {}", if l.site_name.is_empty() { "默认站点" } else { &l.site_name }, if l.model.is_empty() { "—" } else { &l.model })).size(12.4).strong().color(TEXT_SOFT));
+                            ui.label(RichText::new(format!("耗时 {}", fmt_ms(shown_ms))).size(12.0).color(MUTED));
+                            if let Some(ft) = l.first_token_ms {
+                                ui.label(RichText::new(format!("首 token {}", fmt_ms(ft))).size(12.0).color(MUTED));
+                            }
+                            if l.total_tokens > 0 {
+                                let est = if l.usage_estimated { "（估算）" } else { "" };
+                                ui.label(RichText::new(format!("token {}{} · 输入 {} / 输出 {} / 思考 {}", l.total_tokens, est, l.prompt_tokens, l.completion_tokens, l.reasoning_tokens)).size(12.0).color(MUTED));
+                            }
+                            if l.cost > 0.0 {
+                                ui.label(RichText::new(format!("费用 ≈ {}", fmt_cost(l.cost))).size(12.0).color(AMBER));
                             }
                         });
+                        if !l.preview.is_empty() {
+                            ui.add_space(2.0);
+                            ui.label(RichText::new(format!("题目：{}", truncate_chars(&l.preview, 120))).size(11.4).color(FAINT));
+                        }
+                    });
+                    ui.add_space(10.0);
+
+                    let content_h = (ui.available_height() - 8.0).max(140.0);
+                    let block_h = (content_h - 48.0).max(80.0);
+
+                    let reasoning_text = {
+                        let mut t = l.reasoning.clone();
+                        if t.is_empty() && l.status == "streaming" {
+                            t = "等待模型开始思考…".into();
+                        }
+                        if t.is_empty() {
+                            t = "模型尚未返回思考内容（非推理模型不会输出 reasoning_content）".into();
+                        }
+                        t
+                    };
+                    let answer_text = if l.status == "error" && !l.error.is_empty() {
+                        format!("错误：{}", l.error)
+                    } else {
+                        let mut t = l.content.clone();
+                        if t.is_empty() && l.status == "streaming" {
+                            t = "等待模型生成回答…".into();
+                        }
+                        if t.is_empty() {
+                            t = "（尚无输出）".into();
+                        }
+                        t
+                    };
+
+                    l_columns(ui, 2, |cols| {
+                        l_text_block(&mut cols[0], "思考过程", "reasoning_content · 实时流式", VIOLET, VIOLET_SOFT, VIOLET_SOFT_BORDER, &reasoning_text, block_h, "ai_live_reasoning", true);
+                        l_text_block(&mut cols[1], "回答内容", if l.status == "error" { "调用失败" } else { "最终输出（答题为 JSON，MySQL 为方案 JSON）" }, if l.status == "error" { RED } else { GREEN }, Color32::from_rgb(247, 250, 248), GREEN_SOFT_BORDER, &answer_text, block_h, "ai_live_content", true);
+                    });
                 }
             }
         });
-        ui.add_space(12.0);
-
-        // ---------------- site / key / model management ----------------
-        self.render_ai_manage(ui, &ai_cfg);
-        ui.add_space(12.0);
-
-        // ---------------- history ----------------
-        self.render_ai_history(ui, &calls, &detail, &selected);
-        ui.add_space(10.0);
     }
 
+    /// Tab 2: site list on the left; selected site editor + Key / model managers on the right.
     fn render_ai_manage(&mut self, ui: &mut egui::Ui, ai_cfg: &AiConfig) {
-        l_card(18.0).show(ui, |ui| {
+        l_panel(16.0).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new("AI 站点 / Key / 模型管理").size(16.0).strong().color(TEXT));
+                ui.label(RichText::new("站点与模型").size(15.2).strong().color(TEXT));
                 chip(ui, &format!("{} 个站点", ai_cfg.sites.len()), ACCENT);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if l_outline_accent_btn(ui, "＋ 新建站点", 104.0).clicked() {
@@ -267,48 +290,77 @@ impl TtlxApp {
                     }
                 });
             });
-            ui.add_space(8.0);
+            ui.add_space(10.0);
 
-            // Site chips
-            ui.horizontal_wrapped(|ui| {
+            if ai_cfg.sites.is_empty() && !self.ai_creating_site {
+                l_empty_state(ui, "＋", "还没有 AI 站点", "点击右上角「新建站点」，填写接口地址并保存后，再添加 API Key 与模型。", ACCENT);
+                return;
+            }
+
+            l_split(ui, 220.0, 16.0, |left, right| {
+                // ---------------------------------------------- site list
+                left.label(RichText::new("站点").size(11.4).strong().color(FAINT));
+                left.add_space(4.0);
                 for site in &ai_cfg.sites {
                     let selected = self.ai_site_sel == site.id;
                     let is_active = ai_cfg.active_site == site.id;
-                    let label = if is_active { format!("● {}", site.name) } else { site.name.clone() };
-                    let btn = egui::Button::new(RichText::new(label).size(12.8).color(if selected { ACCENT_LIGHT } else { TEXT_SOFT }))
-                        .fill(if selected { ACCENT_SOFT } else { Color32::WHITE })
-                        .stroke(Stroke::new(1.0_f32, if selected { ACCENT } else { BORDER_STRONG }))
-                        .rounding(egui::Rounding::same(8.0))
-                        .min_size(egui::vec2(96.0, 32.0));
-                    if ui.add(btn).clicked() {
+                    let (rect, resp) = left.allocate_exact_size(egui::vec2(left.available_width(), 55.0), Sense::click());
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let bg = if selected { ACCENT_SOFT } else if resp.hovered() { Color32::from_rgb(246, 248, 252) } else { Color32::from_rgb(250, 251, 253) };
+                    left.painter().rect_filled(rect, egui::Rounding::same(10.0), bg);
+                    left.painter().rect_stroke(rect, egui::Rounding::same(10.0), Stroke::new(if selected { 1.2_f32 } else { 1.0_f32 }, if selected { ACCENT } else { BORDER }));
+                    let dot_color = if is_active { ACCENT } else { Color32::from_rgb(196, 203, 214) };
+                    left.painter().circle_filled(egui::pos2(rect.left() + 16.0, rect.top() + 18.0), 3.6, dot_color);
+                    let name_y = rect.top() + 18.0;
+                    let name = fit_text_width(left, &site.name, 12.6, (rect.width() - 34.0).max(40.0));
+                    left.painter().text(egui::pos2(rect.left() + 26.0, name_y), Align2::LEFT_CENTER, name, FontId::new(12.6_f32, FontFamily::Proportional), if selected { ACCENT_LIGHT } else { TEXT });
+                    let sub = format!("{}{}", ai_provider_label(&site.provider), if site.default_model.is_empty() { String::new() } else { format!(" · {}", site.default_model) });
+                    let sub = fit_text_width(left, &sub, 10.8, (rect.width() - 20.0).max(40.0));
+                    left.painter().text(egui::pos2(rect.left() + 10.0, rect.top() + 39.0), Align2::LEFT_CENTER, sub, FontId::new(10.8_f32, FontFamily::Proportional), MUTED);
+                    if is_active {
+                        left.painter().text(egui::pos2(rect.right() - 10.0, rect.top() + 18.0), Align2::RIGHT_CENTER, "当前", FontId::new(10.4_f32, FontFamily::Proportional), ACCENT);
+                    }
+                    if resp.clicked() {
                         self.ai_creating_site = false;
                         self.ai_site_sel = site.id.clone();
                         self.populate_site_form(true);
                         self.ai_manage_msg.clear();
                     }
+                    left.add_space(4.0);
                 }
-            });
-            ui.add_space(8.0);
+                if self.ai_creating_site {
+                    egui::Frame::none().fill(BLUE_SOFT).rounding(egui::Rounding::same(10.0)).inner_margin(egui::Margin::symmetric(10.0, 9.0)).stroke(Stroke::new(1.0_f32, BLUE_SOFT_BORDER)).show(left, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(RichText::new("新站点 · 编辑中").size(12.0).strong().color(ACCENT_LIGHT));
+                        ui.label(RichText::new("保存后再添加 Key 与模型").size(10.8).color(TEXT_SOFT));
+                    });
+                }
 
-            if self.ai_creating_site {
-                tinted_frame(BLUE_SOFT, BLUE_SOFT_BORDER).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(RichText::new("新建站点").size(13.0).strong().color(ACCENT_LIGHT));
-                    ui.label(RichText::new("填写站点信息并保存后，再添加 API Key 与模型。").size(11.8).color(TEXT_SOFT));
-                });
-                ui.add_space(6.0);
-            }
-
-            // Selected site editor
-            let editing_existing = !self.ai_creating_site && ai_cfg.sites.iter().any(|s| s.id == self.ai_site_sel);
-            if self.ai_creating_site || editing_existing {
+                // ---------------------------------------------- editor
+                let editing_existing = !self.ai_creating_site && ai_cfg.sites.iter().any(|s| s.id == self.ai_site_sel);
+                if !(self.ai_creating_site || editing_existing) {
+                    l_empty_state(right, "☝", "选择左侧站点开始编辑", "也可以点击右上角「新建站点」。", ACCENT);
+                    return;
+                }
                 let selected_site = ai_cfg.sites.iter().find(|s| s.id == self.ai_site_sel).cloned();
                 let is_active_site = selected_site.as_ref().map(|s| s.id == ai_cfg.active_site).unwrap_or(false);
-                egui::Grid::new("ai_site_edit_grid").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
-                    ui.label(RichText::new("站点名称").size(12.6).color(MUTED));
-                    ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_site_name)).hint_text("例如 DeepSeek 官方 / 备用中转").desired_width(360.0));
+                let form_w = right.available_width();
+                let field_w = (form_w - 96.0 - 22.0).clamp(180.0, 440.0);
+
+                right.horizontal(|ui| {
+                    ui.label(RichText::new(if self.ai_creating_site { "新建站点" } else { "站点设置" }).size(13.2).strong().color(TEXT));
+                    if self.ai_creating_site {
+                        chip(ui, "未保存", AMBER);
+                    } else if is_active_site {
+                        chip(ui, "当前启用站点", GREEN);
+                    }
+                });
+                right.add_space(6.0);
+                egui::Grid::new("ai_site_edit_grid").num_columns(2).spacing([12.0, 9.0]).show(right, |ui| {
+                    ui.label(RichText::new("站点名称").size(12.2).color(MUTED));
+                    ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_site_name)).hint_text("例如 DeepSeek 官方 / 备用中转").desired_width(field_w));
                     ui.end_row();
-                    ui.label(RichText::new("服务商").size(12.6).color(MUTED));
+                    ui.label(RichText::new("服务商").size(12.2).color(MUTED));
                     egui::ComboBox::from_id_source("ai_site_provider_cb")
                         .selected_text(RichText::new(ai_provider_label(&self.ai_site_provider)).color(TEXT))
                         .width(220.0)
@@ -319,23 +371,23 @@ impl TtlxApp {
                             ui.selectable_value(&mut self.ai_site_provider, "custom".to_string(), "OpenAI 兼容 / 自定义");
                         });
                     ui.end_row();
-                    ui.label(RichText::new("接口地址").size(12.6).color(MUTED));
-                    ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_site_base_url)).hint_text("https://api.deepseek.com/v1").desired_width(430.0));
+                    ui.label(RichText::new("接口地址").size(12.2).color(MUTED));
+                    ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_site_base_url)).hint_text("https://api.deepseek.com/v1").desired_width(field_w));
                     ui.end_row();
-                    ui.label(RichText::new("温度 / 超时").size(12.6).color(MUTED));
+                    ui.label(RichText::new("温度 / 超时").size(12.2).color(MUTED));
                     ui.horizontal(|ui| {
                         ui.add(egui::DragValue::new(&mut self.ai_site_temperature).range(0.0..=2.0).speed(0.05));
-                        ui.label(RichText::new("温度").size(11.6).color(FAINT));
+                        ui.label(RichText::new("温度").size(11.4).color(FAINT));
                         ui.add_space(8.0);
                         ui.add(egui::DragValue::new(&mut self.ai_site_timeout).range(5.0..=600.0).speed(1.0));
-                        ui.label(RichText::new("秒").size(11.6).color(FAINT));
+                        ui.label(RichText::new("秒").size(11.4).color(FAINT));
                         ui.add_space(10.0);
                         l_checkbox(ui, &mut self.ai_site_stream, "流式输出（显示思考过程）");
                     });
                     ui.end_row();
                 });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                right.add_space(8.0);
+                right.horizontal_wrapped(|ui| {
                     if l_primary_btn(ui, if self.ai_creating_site { "保存新站点" } else { "保存站点设置" }, ACCENT, 124.0).clicked() {
                         let mut site = json!({
                             "name": self.ai_site_name.trim(),
@@ -380,29 +432,30 @@ impl TtlxApp {
                         self.populate_site_form(true);
                     }
                 });
-                ui.add_space(10.0);
+                right.add_space(10.0);
                 if let Some(result) = &self.ai_test.clone() {
                     if self.ai_test_site_id == self.ai_site_sel || self.ai_test_site_id == ai_cfg.active_site {
                         if result["ok"].as_bool().unwrap_or(false) {
-                            tinted_frame(GREEN_SOFT, GREEN_SOFT_BORDER).show(ui, |ui| {
+                            tinted_frame(GREEN_SOFT, GREEN_SOFT_BORDER).show(right, |ui| {
                                 ui.set_min_width(ui.available_width());
-                                ui.label(RichText::new(format!("连接成功 · {} · {} ms · {} tokens · 首 token {} · 回复：{}", result["model"].as_str().unwrap_or(""), result["latency_ms"], result["total_tokens"].as_u64().unwrap_or(0), result["first_token_ms"].as_u64().map(fmt_ms).unwrap_or_else(|| "—".into()), result["reply"].as_str().unwrap_or(""))).size(12.2).color(GREEN));
+                                ui.add(egui::Label::new(RichText::new(format!("连接成功 · {} · {} ms · {} tokens · 首 token {} · 回复：{}", result["model"].as_str().unwrap_or(""), result["latency_ms"], result["total_tokens"].as_u64().unwrap_or(0), result["first_token_ms"].as_u64().map(fmt_ms).unwrap_or_else(|| "—".into()), result["reply"].as_str().unwrap_or(""))).size(12.0).color(GREEN)).wrap());
                             });
                         } else {
-                            tinted_frame(RED_SOFT, RED_SOFT_BORDER).show(ui, |ui| {
+                            tinted_frame(RED_SOFT, RED_SOFT_BORDER).show(right, |ui| {
                                 ui.set_min_width(ui.available_width());
-                                ui.label(RichText::new(format!("连接失败：{}", result["error"].as_str().unwrap_or("未知错误"))).size(12.2).color(RED));
+                                ui.add(egui::Label::new(RichText::new(format!("连接失败：{}", result["error"].as_str().unwrap_or("未知错误"))).size(12.0).color(RED)).wrap());
                             });
                         }
-                        ui.add_space(6.0);
+                        right.add_space(8.0);
                     }
                 }
 
                 if let Some(site) = &selected_site {
-                    ui.separator();
-                    ui.add_space(8.0);
-                    l_columns(ui, 2, |cols| {
-                        // ---- keys column ----
+                    right.separator();
+                    right.add_space(8.0);
+                    l_columns(right, 2, |cols| {
+                        // ------------------------------ keys column
+                        let col_w = cols[0].available_width();
                         ui_heading(&mut cols[0], "API Key", &format!("{} 个 · 仅保存在本机", site.keys.len()), CYAN);
                         for k in &site.keys {
                             let active_key = site.active_key == k.id || (site.active_key.is_empty() && site.keys.first().map(|x| x.id == k.id).unwrap_or(false));
@@ -413,19 +466,26 @@ impl TtlxApp {
                                 .show(&mut cols[0], |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal(|ui| {
-                                        ui.vertical(|ui| {
-                                            ui.label(RichText::new(&k.name).size(12.8).strong().color(TEXT));
-                                            ui.label(RichText::new(if k.api_key_set { format!("已保存 {}", k.api_key_hint) } else { "未设置密钥".into() }).size(11.2).color(if k.api_key_set { MUTED } else { AMBER }));
+                                        let name = fit_text_width(ui, &k.name, 12.4, (ui.available_width() - 60.0).max(40.0));
+                                        ui.label(RichText::new(name).size(12.4).strong().color(TEXT));
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if active_key {
+                                                chip(ui, "使用中", GREEN);
+                                            }
                                         });
+                                    });
+                                    ui.horizontal(|ui| {
+                                        let hint = if k.api_key_set { format!("已保存 {}", k.api_key_hint) } else { "未设置密钥".into() };
+                                        let avail = (ui.available_width() - 86.0).max(40.0);
+                                        let hint = fit_text_width(ui, &hint, 11.0, avail);
+                                        ui.label(RichText::new(hint).size(11.0).color(if k.api_key_set { MUTED } else { AMBER }));
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             if site.keys.len() > 1 {
-                                                if small_action(ui, "删除", true).clicked() {
+                                                if l_tiny_btn(ui, "删除", true).clicked() {
                                                     self.send("ai_key_delete", json!({"site_id": site.id, "key_id": k.id}), Pending::AiKeyDelete);
                                                 }
                                             }
-                                            if active_key {
-                                                chip(ui, "使用中", GREEN);
-                                            } else if small_action(ui, "启用", true).clicked() {
+                                            if !active_key && l_tiny_btn(ui, "启用", true).clicked() {
                                                 self.send("ai_key_activate", json!({"site_id": site.id, "key_id": k.id}), Pending::AiKeyActivate);
                                             }
                                         });
@@ -434,9 +494,13 @@ impl TtlxApp {
                             cols[0].add_space(5.0);
                         }
                         cols[0].add_space(3.0);
+                        let key_w = (col_w - 86.0 - 10.0).clamp(90.0, 220.0);
                         cols[0].horizontal(|ui| {
-                            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_key_name)).hint_text("Key 名称").desired_width(92.0));
-                            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_key_value)).password(true).hint_text("sk-… 新 API Key").desired_width(170.0));
+                            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_key_name)).hint_text("名称").desired_width(78.0));
+                            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_key_value)).password(true).hint_text("sk-… 新 API Key").desired_width(key_w));
+                        });
+                        cols[0].add_space(4.0);
+                        cols[0].horizontal(|ui| {
                             if l_secondary_btn(ui, "添加 Key", 78.0).clicked() {
                                 if self.ai_new_key_value.trim().is_empty() {
                                     self.ai_manage_msg = "API Key 不能为空".into();
@@ -444,26 +508,27 @@ impl TtlxApp {
                                     self.send("ai_key_add", json!({"site_id": site.id, "name": self.ai_new_key_name.trim(), "key": self.ai_new_key_value.trim()}), Pending::AiKeyAdd);
                                 }
                             }
+                            ui.label(RichText::new("Key 只写入本机配置，界面仅显示掩码").size(10.8).color(FAINT));
                         });
 
-                        // ---- models column ----
+                        // ------------------------------ models column
                         ui_heading(&mut cols[1], "模型", &format!("{} 个 · 每百万 token 单价可选", site.models.len()), VIOLET);
-                        cols[1].horizontal(|ui| {
+                        cols[1].horizontal_wrapped(|ui| {
                             if l_outline_accent_btn(ui, if self.ai_models_fetching { "获取中…" } else { "获取模型列表" }, 114.0).clicked() {
                                 self.ai_models_fetching = true;
                                 self.ai_models_fetch_msg.clear();
                                 self.send("ai_models_fetch", json!({"site_id": site.id}), Pending::AiModelsFetch);
                             }
-                            ui.label(RichText::new("GET /models（自动兼容 Ollama）").size(11.2).color(FAINT));
+                            ui.label(RichText::new("GET /models（兼容 Ollama）").size(10.8).color(FAINT));
                         });
                         if !self.ai_models_fetch_msg.is_empty() {
                             cols[1].add_space(4.0);
-                            cols[1].label(RichText::new(&self.ai_models_fetch_msg).size(11.8).color(CYAN));
+                            cols[1].add(egui::Label::new(RichText::new(&self.ai_models_fetch_msg).size(11.6).color(CYAN)).wrap());
                         }
                         cols[1].add_space(6.0);
-                        egui::ScrollArea::vertical().id_source("ai_models_scroll").max_height(190.0).show(&mut cols[1], |ui| {
+                        egui::ScrollArea::vertical().id_source("ai_models_scroll").max_height(176.0).show(&mut cols[1], |ui| {
                             if site.models.is_empty() {
-                                ui.label(RichText::new("还没有模型。点击「获取模型列表」或手动添加。").size(12.0).color(MUTED));
+                                ui.label(RichText::new("还没有模型。点击「获取模型列表」或手动添加。").size(11.8).color(MUTED));
                             }
                             for m in &site.models {
                                 let active_model = site.default_model == m.id;
@@ -474,19 +539,23 @@ impl TtlxApp {
                                     .show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
                                         ui.horizontal(|ui| {
-                                            ui.vertical(|ui| {
-                                                ui.label(RichText::new(&m.id).size(12.6).strong().color(TEXT));
-                                                let price = if m.price_in > 0.0 || m.price_out > 0.0 { format!("输入 {} / 输出 {} / 百万 token", m.price_in, m.price_out) } else { "未设置单价".into() };
-                                                ui.label(RichText::new(price).size(11.0).color(FAINT));
-                                            });
+                                            let id = fit_text_width(ui, &m.id, 12.2, (ui.available_width() - 76.0).max(40.0));
+                                            ui.label(RichText::new(id).size(12.2).strong().color(TEXT));
                                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                if small_action(ui, "删除", true).clicked() {
-                                                    self.send("ai_model_delete", json!({"site_id": site.id, "model_id": m.id}), Pending::AiModelDelete);
-                                                }
                                                 if active_model {
                                                     chip(ui, "默认", GREEN);
-                                                } else if small_action(ui, "设为默认", true).clicked() {
+                                                } else if l_tiny_btn(ui, "设为默认", true).clicked() {
                                                     self.send("ai_model_activate", json!({"site_id": site.id, "model_id": m.id}), Pending::AiModelActivate);
+                                                }
+                                            });
+                                        });
+                                        ui.horizontal(|ui| {
+                                            let price = if m.price_in > 0.0 || m.price_out > 0.0 { format!("输入 {} / 输出 {} / 百万 token", m.price_in, m.price_out) } else { "未设置单价".into() };
+                                            let price = fit_text_width(ui, &price, 10.6, (ui.available_width() - 48.0).max(40.0));
+                                            ui.label(RichText::new(price).size(10.6).color(FAINT));
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if l_tiny_btn(ui, "删除", true).clicked() {
+                                                    self.send("ai_model_delete", json!({"site_id": site.id, "model_id": m.id}), Pending::AiModelDelete);
                                                 }
                                             });
                                         });
@@ -496,9 +565,13 @@ impl TtlxApp {
                         });
                         cols[1].add_space(5.0);
                         cols[1].horizontal_wrapped(|ui| {
-                            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_model_id)).hint_text("模型 ID，如 deepseek-chat").desired_width(150.0));
-                            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_model_price_in)).hint_text("输入单价").desired_width(68.0));
-                            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_model_price_out)).hint_text("输出单价").desired_width(68.0));
+                            let mw = (col_w - 86.0 - 10.0).clamp(100.0, 200.0);
+                            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_model_id)).hint_text("模型 ID，如 deepseek-chat").desired_width(mw));
+                            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_model_price_in)).hint_text("输入单价").desired_width(62.0));
+                            ui.add(ai_edit_style(egui::TextEdit::singleline(&mut self.ai_new_model_price_out)).hint_text("输出单价").desired_width(62.0));
+                        });
+                        cols[1].add_space(4.0);
+                        cols[1].horizontal(|ui| {
                             if l_secondary_btn(ui, "添加 / 更新", 86.0).clicked() {
                                 if self.ai_new_model_id.trim().is_empty() {
                                     self.ai_manage_msg = "模型 ID 不能为空".into();
@@ -508,14 +581,12 @@ impl TtlxApp {
                                     self.send("ai_model_add", json!({"site_id": site.id, "model_id": self.ai_new_model_id.trim(), "name": self.ai_new_model_name.trim(), "price_in": pin, "price_out": pout}), Pending::AiModelAdd);
                                 }
                             }
+                            ui.label(RichText::new("单价：每百万 token，0 表示不估算费用").size(10.6).color(FAINT));
                         });
-                        cols[1].add_space(3.0);
-                        cols[1].label(RichText::new("单价为「每百万 token」，填写后调用记录会自动估算费用；留空 / 0 表示不估算。").size(11.0).color(FAINT));
                     });
                 }
-            } else {
-                ui.label(RichText::new("请选择上方站点进行编辑，或点击「新建站点」。").size(12.4).color(MUTED));
-            }
+            });
+
             if !self.ai_manage_msg.is_empty() {
                 ui.add_space(6.0);
                 ui.label(RichText::new(&self.ai_manage_msg).size(12.0).color(ACCENT_LIGHT));
@@ -523,11 +594,15 @@ impl TtlxApp {
         });
     }
 
+    /// Tab 3: master-detail call history filling the window.
     fn render_ai_history(&mut self, ui: &mut egui::Ui, calls: &[AiCallRecord], detail: &Option<AiCallRecord>, selected: &Option<String>) {
-        l_card(18.0).show(ui, |ui| {
+        let body_h = (ui.available_height() - 2.0).max(180.0);
+        l_panel(16.0).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            ui.set_min_height((body_h - 32.0).max(120.0));
+
             ui.horizontal(|ui| {
-                ui.label(RichText::new("调用历史").size(16.0).strong().color(TEXT));
+                ui.label(RichText::new("调用历史").size(15.2).strong().color(TEXT));
                 chip(ui, &format!("{} 条", self.ai_calls_total), MUTED);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.ai_clear_confirm {
@@ -543,128 +618,122 @@ impl TtlxApp {
                     if l_secondary_btn(ui, "刷新", 62.0).clicked() {
                         self.refresh_ai_calls();
                     }
+                    if self.ai_calls_loading {
+                        ui.label(RichText::new("正在刷新…").size(11.4).color(FAINT));
+                    }
                 });
             });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
-                for (key, label) in [("all", "全部"), ("choice", "自动答题"), ("mysql", "MySQL 解析"), ("test", "连接测试")] {
-                    let on = self.ai_purpose_filter == key;
-                    if ui.add(egui::Button::new(RichText::new(label).size(12.0).color(if on { ACCENT_LIGHT } else { TEXT_SOFT })).fill(if on { ACCENT_SOFT } else { Color32::WHITE }).stroke(Stroke::new(1.0_f32, if on { ACCENT } else { BORDER })).rounding(egui::Rounding::same(7.0)).min_size(egui::vec2(70.0, 28.0))).clicked() {
-                        self.ai_purpose_filter = key.to_string();
-                        self.ai_calls_loading = true;
-                        let purpose = if key == "all" { String::new() } else { key.to_string() };
-                        self.send("ai_calls", json!({"limit": 80, "offset": 0, "purpose": purpose}), Pending::AiCalls);
-                    }
-                }
-                if self.ai_calls_loading {
-                    ui.label(RichText::new("正在刷新…").size(11.5).color(FAINT));
+                let current = if self.ai_purpose_filter.is_empty() { "all" } else { self.ai_purpose_filter.as_str() };
+                if let Some(key) = l_segmented(ui, "ai_purpose_filter", &[("all", "全部"), ("choice", "自动答题"), ("mysql", "MySQL 解析"), ("test", "连接测试")], current) {
+                    self.ai_purpose_filter = key.clone();
+                    self.ai_calls_loading = true;
+                    let purpose = if key == "all" { String::new() } else { key };
+                    self.send("ai_calls", json!({"limit": 80, "offset": 0, "purpose": purpose}), Pending::AiCalls);
                 }
             });
-            ui.add_space(8.0);
+            ui.add_space(10.0);
 
             if calls.is_empty() {
-                ui.label(RichText::new("暂无调用记录。每次 AI 自动答题、MySQL 解析与连接测试都会保存在这里。").size(12.6).color(MUTED));
+                l_empty_state(ui, "史", "暂无调用记录", "每次 AI 自动答题、MySQL 解析与连接测试都会保存在这里，可点击记录查看完整思考过程与回答。", CYAN);
                 return;
             }
 
-            // list rows
-            egui::ScrollArea::vertical().id_source("ai_history_scroll").max_height(260.0).show(ui, |ui| {
-                for c in calls {
-                    let is_sel = selected.as_deref() == Some(c.call_id.as_str());
-                    let row_resp = egui::Frame::none()
-                        .fill(if is_sel { ACCENT_SOFT } else { Color32::from_rgb(250, 251, 253) })
-                        .rounding(egui::Rounding::same(9.0))
-                        .inner_margin(egui::Margin::symmetric(10.0, 7.0))
-                        .stroke(Stroke::new(1.0_f32, if is_sel { Color32::from_rgb(190, 204, 255) } else { BORDER }))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.horizontal_wrapped(|ui| {
-                                let ok = c.status == "ok";
-                                let (dot, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), Sense::hover());
-                                ui.painter().circle_filled(dot.center(), 4.0, if ok { GREEN } else { RED });
-                                ui.label(RichText::new(ai_clock(&c.started_at)).size(11.8).color(MUTED));
-                                chip(ui, ai_purpose_label(&c.purpose), ai_purpose_color(&c.purpose));
-                                ui.label(RichText::new(if c.model.is_empty() { "—" } else { &c.model }).size(12.4).strong().color(TEXT));
-                                ui.label(RichText::new(format!("{} · {}", if c.site_name.is_empty() { "默认站点" } else { &c.site_name }, fmt_ms(c.latency_ms))).size(11.8).color(MUTED));
-                                ui.label(RichText::new(format!("{} tokens", c.total_tokens)).size(11.8).color(CYAN));
+            let list_h = (body_h - 32.0 - 34.0 - 8.0 - 34.0 - 8.0 - 10.0 - 4.0).max(110.0);
+
+            l_split(ui, 322.0, 14.0, |left, right| {
+                // ---------------------------------------------- list
+                egui::ScrollArea::vertical().id_source("ai_history_scroll").auto_shrink([false, false]).max_height(list_h).show(left, |ui| {
+                    for c in calls {
+                        let is_sel = selected.as_deref() == Some(c.call_id.as_str());
+                        let ok = c.status == "ok";
+                        let bg = if is_sel { ACCENT_SOFT } else { Color32::from_rgb(250, 251, 253) };
+                        let border = if is_sel { Color32::from_rgb(190, 204, 255) } else { BORDER };
+                        let row = egui::Frame::none()
+                            .fill(bg)
+                            .rounding(egui::Rounding::same(10.0))
+                            .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                            .stroke(Stroke::new(1.0_f32, border))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let (dot, _) = ui.allocate_exact_size(egui::vec2(9.0, 14.0), Sense::hover());
+                                    ui.painter().circle_filled(dot.center(), 3.6, if ok { GREEN } else { RED });
+                                    ui.label(RichText::new(ai_clock(&c.started_at)).size(11.2).color(MUTED));
+                                    chip(ui, ai_purpose_label(&c.purpose), ai_purpose_color(&c.purpose));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(RichText::new(fmt_ms(c.latency_ms)).size(11.2).color(MUTED));
+                                    });
+                                });
+                                ui.add_space(2.0);
+                                let mut meta = format!("{} · {} tokens", if c.model.is_empty() { "—" } else { &c.model }, fmt_tokens(c.total_tokens));
                                 if c.reasoning_chars > 0 {
-                                    ui.label(RichText::new(format!("思考 {} 字", c.reasoning_chars)).size(11.8).color(VIOLET));
+                                    meta.push_str(&format!(" · 思考 {} 字", c.reasoning_chars));
                                 }
                                 if c.cost > 0.0 {
-                                    ui.label(RichText::new(format!("≈{}", fmt_cost(c.cost))).size(11.8).color(AMBER));
+                                    meta.push_str(&format!(" · ≈{}", fmt_cost(c.cost)));
                                 }
+                                ui.add(egui::Label::new(RichText::new(meta).size(11.0).color(MUTED)).wrap());
                                 if !ok {
-                                    ui.label(RichText::new(truncate_chars(&c.error, 36)).size(11.6).color(RED));
+                                    ui.add(egui::Label::new(RichText::new(format!("错误：{}", truncate_chars(&c.error, 60))).size(11.0).color(RED)).wrap());
+                                }
+                            })
+                            .response
+                            .interact(Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if row.clicked() {
+                            self.ai_selected_call = Some(c.call_id.clone());
+                            self.ai_call_detail = None;
+                            self.ai_detail_loading = true;
+                            self.send("ai_call_detail", json!({"call_id": c.call_id}), Pending::AiCallDetail);
+                        }
+                        ui.add_space(4.0);
+                    }
+                });
+
+                // ---------------------------------------------- detail
+                if self.ai_detail_loading {
+                    right.label(RichText::new("正在加载调用详情…").size(12.0).color(MUTED));
+                } else if let Some(d) = detail {
+                    egui::ScrollArea::vertical().id_source("ai_detail_scroll").auto_shrink([false, false]).max_height(list_h).show(right, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("调用详情").size(14.0).strong().color(TEXT));
+                            chip(ui, ai_purpose_label(&d.purpose), ai_purpose_color(&d.purpose));
+                            if d.reasoning_text.is_empty() && d.content_text.is_empty() {
+                                chip(ui, "无正文", FAINT);
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.add(egui::Label::new(RichText::new(format!("{} · {}", d.call_id, if d.site_name.is_empty() { "默认站点" } else { &d.site_name })).size(11.2).color(FAINT)).wrap());
+                        ui.add_space(6.0);
+                        l_inset().show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(format!("开始 {} · 耗时 {} · 首 token {}", ai_clock(&d.started_at), fmt_ms(d.latency_ms), d.first_token_ms.map(fmt_ms).unwrap_or_else(|| "—".into()))).size(11.4).color(MUTED));
+                                ui.label(RichText::new(format!("token：输入 {} / 输出 {} / 思考 {} / 合计 {}{}", d.prompt_tokens, d.completion_tokens, d.reasoning_tokens, d.total_tokens, if d.usage_estimated { "（估算）" } else { "" })).size(11.4).color(MUTED));
+                                if d.cost > 0.0 {
+                                    ui.label(RichText::new(format!("估算费用 {}", fmt_cost(d.cost))).size(11.4).color(AMBER));
                                 }
                             });
-                        }).response;
-                    let row_resp = row_resp.interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if row_resp.clicked() {
-                        self.ai_selected_call = Some(c.call_id.clone());
-                        self.ai_call_detail = None;
-                        self.ai_detail_loading = true;
-                        self.send("ai_call_detail", json!({"call_id": c.call_id}), Pending::AiCallDetail);
-                    }
-                    ui.add_space(4.0);
+                            if !d.request_preview.is_empty() {
+                                ui.add_space(3.0);
+                                ui.add(egui::Label::new(RichText::new(format!("题目 / 请求：{}", truncate_chars(&d.request_preview, 200))).size(11.4).color(TEXT_SOFT)).wrap());
+                            }
+                            if !d.error.is_empty() {
+                                ui.add_space(3.0);
+                                ui.add(egui::Label::new(RichText::new(format!("错误：{}", d.error)).size(11.6).color(RED)).wrap());
+                            }
+                        });
+                        ui.add_space(10.0);
+                        l_text_block_plain(ui, "思考过程", "reasoning_content", VIOLET, VIOLET_SOFT, VIOLET_SOFT_BORDER, if d.reasoning_text.is_empty() { "（本次调用没有保存思考内容）" } else { &d.reasoning_text });
+                        ui.add_space(10.0);
+                        l_text_block_plain(ui, "回答内容", "最终输出", GREEN, Color32::from_rgb(247, 250, 248), GREEN_SOFT_BORDER, if d.content_text.is_empty() { "（本次调用没有保存回答内容）" } else { &d.content_text });
+                    });
+                } else {
+                    l_empty_state(right, "细", "选择一条调用记录", "点击左侧任意一条记录，查看完整的思考过程、回答内容与 token 明细。", CYAN);
                 }
             });
-
-            // detail
-            if self.ai_detail_loading {
-                ui.add_space(6.0);
-                ui.label(RichText::new("正在加载调用详情…").size(12.0).color(MUTED));
-            } else if let Some(d) = detail {
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("调用详情").size(13.4).strong().color(TEXT));
-                    ui.label(RichText::new(format!("{} · {} · {}", d.call_id, if d.site_name.is_empty() { "默认站点" } else { &d.site_name }, d.model)).size(11.6).color(FAINT));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if d.reasoning_text.is_empty() && d.content_text.is_empty() {
-                            chip(ui, "无正文", FAINT);
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("开始 {} · 耗时 {} · 首 token {}", ai_clock(&d.started_at), fmt_ms(d.latency_ms), d.first_token_ms.map(fmt_ms).unwrap_or_else(|| "—".into()))).size(11.8).color(MUTED));
-                    ui.label(RichText::new(format!("token：输入 {} / 输出 {} / 思考 {} / 合计 {}{}", d.prompt_tokens, d.completion_tokens, d.reasoning_tokens, d.total_tokens, if d.usage_estimated { "（估算）" } else { "" })).size(11.8).color(MUTED));
-                    if d.cost > 0.0 {
-                        ui.label(RichText::new(format!("估算费用 {}", fmt_cost(d.cost))).size(11.8).color(AMBER));
-                    }
-                });
-                if !d.request_preview.is_empty() {
-                    ui.add_space(3.0);
-                    ui.label(RichText::new(format!("题目 / 请求：{}", truncate_chars(&d.request_preview, 160))).size(11.8).color(TEXT_SOFT));
-                }
-                if !d.error.is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(format!("错误：{}", d.error)).size(12.0).color(RED));
-                }
-                ui.add_space(6.0);
-                l_columns(ui, 2, |cols| {
-                    cols[0].label(RichText::new("思考过程").size(12.4).strong().color(VIOLET));
-                    cols[0].add_space(3.0);
-                    egui::Frame::none().fill(VIOLET_SOFT).rounding(egui::Rounding::same(9.0)).inner_margin(egui::Margin::same(10.0)).stroke(Stroke::new(1.0_f32, VIOLET_SOFT_BORDER)).show(&mut cols[0], |ui| {
-                        ui.set_min_width(ui.available_width());
-                        egui::ScrollArea::vertical().id_source("ai_detail_reasoning").max_height(210.0).show(ui, |ui| {
-                            ui.add(egui::Label::new(RichText::new(if d.reasoning_text.is_empty() { "（本次调用没有保存思考内容）" } else { &d.reasoning_text }).size(12.2).color(TEXT_SOFT)).wrap());
-                        });
-                    });
-                    cols[1].label(RichText::new("回答内容").size(12.4).strong().color(GREEN));
-                    cols[1].add_space(3.0);
-                    egui::Frame::none().fill(Color32::from_rgb(247, 250, 248)).rounding(egui::Rounding::same(9.0)).inner_margin(egui::Margin::same(10.0)).stroke(Stroke::new(1.0_f32, GREEN_SOFT_BORDER)).show(&mut cols[1], |ui| {
-                        ui.set_min_width(ui.available_width());
-                        egui::ScrollArea::vertical().id_source("ai_detail_content").max_height(210.0).show(ui, |ui| {
-                            ui.add(egui::Label::new(RichText::new(if d.content_text.is_empty() { "（本次调用没有保存回答内容）" } else { &d.content_text }).size(12.2).color(TEXT_SOFT)).wrap());
-                        });
-                    });
-                });
-            } else {
-                ui.add_space(6.0);
-                ui.label(RichText::new("点击上方任意一条调用记录，查看完整的思考过程、回答内容与 token 明细。").size(11.8).color(FAINT));
-            }
         });
     }
 }

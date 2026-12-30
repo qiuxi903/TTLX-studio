@@ -312,16 +312,23 @@ impl TtlxApp {
                     ui.label(RichText::new(format!("Rust UI · v{}", APP_VERSION)).size(11.0).color(FAINT));
                 });
                 let avail = ui.available_height();
-                if avail > 122.0 {
-                    ui.add_space(avail - 122.0);
+                if avail > 168.0 {
+                    ui.add_space(avail - 168.0);
                 }
-                tinted_frame(AMBER_SOFT, AMBER_SOFT_BORDER).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(RichText::new("练习 / 模拟模式").size(11.8).strong().color(AMBER));
-                    ui.add_space(2.0);
-                    ui.label(RichText::new("仅用于自主练习与错题复盘，请勿在真实考试中使用。").size(10.8).color(TEXT_SOFT));
-                });
-                ui.add_space(8.0);
+                // At the minimum window height the full notice box would be clipped;
+                // fall back to a single compact line instead of cutting text off.
+                if ui.available_height() > 112.0 {
+                    tinted_frame(AMBER_SOFT, AMBER_SOFT_BORDER).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(RichText::new("练习 / 模拟模式").size(11.8).strong().color(AMBER));
+                        ui.add_space(2.0);
+                        ui.label(RichText::new("仅用于自主练习与错题复盘，请勿在真实考试中使用。").size(10.8).color(TEXT_SOFT));
+                    });
+                    ui.add_space(8.0);
+                } else {
+                    ui.label(RichText::new("练习 / 模拟模式 · 请勿用于真实考试").size(10.4).color(AMBER));
+                    ui.add_space(4.0);
+                }
                 ui.label(RichText::new("Rust egui · Python Agent").size(10.5).color(FAINT));
             });
     }
