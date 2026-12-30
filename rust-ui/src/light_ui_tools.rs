@@ -380,13 +380,13 @@ impl TtlxApp {
                     ui.label(RichText::new("AI 站点与模型").size(17.0).strong().color(TEXT));
                     chip(ui, "OpenAI 兼容接口", CYAN);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if l_primary_btn(ui, "打开 AI 监控 / 管理", ACCENT, 164.0).clicked() {
+                        if l_primary_btn(ui, "打开 AI 调用 / 管理", ACCENT, 164.0).clicked() {
                             self.tab = Tab::Ai;
                         }
                     });
                 });
                 ui.add_space(6.0);
-                ui.label(RichText::new("支持多站点、多 Key、多模型；题库未命中的题目会自动调用当前启用的站点与模型。站点、Key、模型、单价和模型列表都在「AI 监控」页管理。").size(12.5).color(TEXT_SOFT));
+                ui.label(RichText::new("支持多站点、多 Key、多模型；题库未命中的题目会自动调用当前启用的站点与模型。站点、Key、模型、单价和模型列表都在「AI 调用」页管理。").size(12.5).color(TEXT_SOFT));
                 ui.add_space(12.0);
                 match &active_site {
                     Some(site) => {
@@ -623,7 +623,12 @@ impl TtlxApp {
                     });
                 });
                 ui.add_space(8.0);
-                let releases: [(&str, &str, &[&str]); 10] = [
+                let releases: [(&str, &str, &[&str]); 11] = [
+                    ("v1.7.1", "2026-12-30", &[
+                        "「AI 监控」更名为「AI 调用」，侧边栏位置移到「工具箱」下方、设置上方",
+                        "站点与模型在宽窗口改为三栏：站点列表 / 站点设置与 API Key / 模型，减少纵向滚动",
+                        "放宽站点、Key、模型各行的间距与控件尺寸；窄窗口仍保留原来的两栏布局",
+                    ]),
                     ("v1.7.0", "2026-12-30", &[
                         "智能答题、AI 监控、MySQL 实操三个页面整体重做布局：统一工具栏、分段切换与自适应双栏",
                         "智能答题：队列改为两行式可点击条目，详情与运行日志合并为右侧页签",

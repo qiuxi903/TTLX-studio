@@ -1,12 +1,12 @@
 # TTLX Studio Windows 便携版（内置 Python）
 
-`TTLX-Studio-v1.7.0-windows-x64-portable.zip` 是**自带运行时的完整便携包**：  
+`TTLX-Studio-v1.7.1-windows-x64-portable.zip` 是**自带运行时的完整便携包**：  
 在只有 Windows 10/11 x64、没有安装 Python、没有 pip、没有开发/测试目录的电脑上，解压后即可运行。
 
 ## 包里有什么
 
 ```text
-TTLX-Studio-v1.7.0-windows-x64-portable/
+TTLX-Studio-v1.7.1-windows-x64-portable/
 ├─ bin\ttlx-studio.exe           Rust 原生界面
 ├─ python\python.exe             官方 Python 3.12.10 embed-amd64（已配置 python312._pth）
 ├─ ttlx_agent\                   TTLX Agent；运行时依赖已 vendored 在 _vendor\
@@ -39,7 +39,7 @@ TTLX-Studio-v1.7.0-windows-x64-portable/
 ```powershell
 python scripts/build_portable.py `
   --python-embed-zip "$env:TEMP\python-3.12.10-embed-amd64.zip" `
-  --output "..\dist\TTLX-Studio-v1.7.0-windows-x64-portable.zip"
+  --output "..\dist\TTLX-Studio-v1.7.1-windows-x64-portable.zip"
 ```
 
 脚本会校验运行时 ZIP 的 SHA-256（`4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3`）、解压官方 embed-amd64、在 `python312._pth` 加入 `..` 使嵌入式解释器能看到同级 `ttlx_agent`，做一次只依赖内置运行时的导入探测，并拒绝打包 `data\*.json` / `runs\`。可用 `--expect-python-sha256` 指定升级后新运行时的预期哈希。

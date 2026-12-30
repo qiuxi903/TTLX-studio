@@ -270,10 +270,10 @@ impl TtlxApp {
                 let items = [
                     (Tab::Overview, "总览", "Overview", ACCENT),
                     (Tab::Smart, "智能答题", "Agent", GREEN),
-                    (Tab::Ai, "AI 监控", "AI", CYAN),
                     (Tab::Mysql, "MySQL 实操", "MySQL", Color32::from_rgb(13, 148, 136)),
                     (Tab::Bank, "题库", "Bank", VIOLET),
                     (Tab::Tools, "工具箱", "Tools", CYAN),
+                    (Tab::Ai, "AI 调用", "Calls", CYAN),
                     (Tab::Settings, "设置", "Settings", AMBER),
                     (Tab::About, "关于", "About", PINK),
                 ];
@@ -337,7 +337,7 @@ impl TtlxApp {
         let (title, subtitle) = match self.tab {
             Tab::Overview => ("工作台总览", "客户端、题库与 AI 引擎的运行概况"),
             Tab::Smart => ("智能答题", "扫描题目 → 题库 / AI 解题 → 写入客户端 → 落盘校验"),
-            Tab::Ai => ("AI 监控", "思考日志 · 耗时与 token · 调用历史 · 站点 / Key / 模型管理"),
+            Tab::Ai => ("AI 调用", "思考日志 · 耗时与 token · 调用历史 · 站点 / Key / 模型管理"),
             Tab::Mysql => ("MySQL 实操", "读取天天乐学 / WLKS 练习题目 · 题库与 AI 解答 · 写入数据库与答题文件"),
             Tab::Bank => ("练习题库", "来自历史练习记录的题干、答案与解析"),
             Tab::Tools => ("工具箱", "Edge 练习兼容 · TTLX 配置解码 / 还原"),
@@ -412,7 +412,7 @@ impl TtlxApp {
                             if l_secondary_btn(ui, "工具箱", 92.0).clicked() {
                                 self.tab = Tab::Tools;
                             }
-                            if l_secondary_btn(ui, "AI 监控", 98.0).clicked() {
+                            if l_secondary_btn(ui, "AI 调用", 98.0).clicked() {
                                 self.tab = Tab::Ai;
                             }
                         });
@@ -479,7 +479,7 @@ impl TtlxApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("AI 引擎").size(16.0).strong().color(TEXT));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if l_secondary_btn(ui, "AI 监控", 78.0).clicked() {
+                        if l_secondary_btn(ui, "AI 调用", 78.0).clicked() {
                             self.tab = Tab::Ai;
                         }
                     });

@@ -10,7 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const APP_TITLE: &str = "TTLX Studio · 智能练习助手";
-const APP_VERSION: &str = "1.7.0";
+const APP_VERSION: &str = "1.7.1";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -803,7 +803,7 @@ impl TtlxApp {
                 self.ai_detail_loading = false;
                 self.ai_models_fetching = false;
                 self.ai_manage_msg = msg.clone();
-                self.push_log(LogLevel::Warn, format!("AI 监控：{}", msg));
+                self.push_log(LogLevel::Warn, format!("AI 调用：{}", msg));
                 self.toast(ToastKind::Error, msg);
             }
             Some(Pending::AiSiteSave) | Some(Pending::AiSiteDelete) | Some(Pending::AiSiteActivate)
@@ -2493,9 +2493,9 @@ impl TtlxApp {
                 let items = [
                     (Tab::Overview, "总览", "Overview", ACCENT_LIGHT),
                     (Tab::Smart, "智能答题", "Agent", GREEN),
-                    (Tab::Ai, "AI 监控", "AI", CYAN),
                     (Tab::Bank, "题库", "Bank", VIOLET),
                     (Tab::Tools, "工具箱", "Tools", PINK),
+                    (Tab::Ai, "AI 调用", "Calls", CYAN),
                     (Tab::Settings, "设置", "Settings", AMBER),
                 ];
                 for (tab, title, sub, color) in items {
@@ -2549,7 +2549,7 @@ impl TtlxApp {
         let (title, subtitle) = match self.tab {
             Tab::Overview => ("工作台总览", "客户端、题库与 AI 引擎的运行概况"),
             Tab::Smart => ("智能答题", "扫描题目 → 题库 / AI 解题 → 写入客户端 → 落盘校验"),
-            Tab::Ai => ("AI 监控", "思考日志 · 耗时与 token · 调用历史 · 站点 / Key / 模型管理"),
+            Tab::Ai => ("AI 调用", "思考日志 · 耗时与 token · 调用历史 · 站点 / Key / 模型管理"),
             Tab::Mysql => ("MySQL 实操", "读取 WLKS / TTLX 练习题目 · 分步参考解答 · 本地 MySQL 练习台"),
             Tab::Bank => ("练习题库", "来自历史练习记录的题干、答案与解析"),
             Tab::Tools => ("工具箱", "Edge 练习兼容 · TTLX 配置解码 / 还原"),
