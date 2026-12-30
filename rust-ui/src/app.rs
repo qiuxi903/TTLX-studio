@@ -10,7 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const APP_TITLE: &str = "TTLX Studio · 智能练习助手";
-const APP_VERSION: &str = "1.5.1";
+const APP_VERSION: &str = "1.5.2";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -216,6 +216,7 @@ pub struct TtlxApp {
     wlks_one_click: bool,
     wlks_chain: bool,
     client_flags: ClientFlags,
+    logo_tex: Option<egui::TextureHandle>,
 
     // toolbox
     tool: ToolKind,
@@ -240,6 +241,16 @@ pub struct TtlxApp {
     startup_file: Option<std::path::PathBuf>,
 
     toast: Option<Toast>,
+}
+
+/// Decode the embedded logo PNG into an egui texture (256×256, transparent).
+fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo-256.png")).ok()?;
+    let image = egui::ColorImage::from_rgba_unmultiplied(
+        [icon.width as usize, icon.height as usize],
+        &icon.rgba,
+    );
+    Some(ctx.load_texture("ttlx-logo", image, egui::TextureOptions::LINEAR))
 }
 
 impl TtlxApp {
@@ -367,6 +378,7 @@ impl TtlxApp {
             wlks_one_click: false,
             wlks_chain: false,
             client_flags: ClientFlags::default(),
+            logo_tex: load_logo_texture(&cc.egui_ctx),
             tool: initial_tool,
             guard: EdgeGuardStatus::default(),
             guard_starting: false,

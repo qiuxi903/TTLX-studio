@@ -6,8 +6,8 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ## 当前版本
 
-- **v1.5.1** · 修复窄窗口下题库详情 chip 与「编辑 / 删除」按钮重叠、两栏内长文本被拉成异常字间距（新增非两端对齐分栏）、题库翻页按钮顺序；长路径与状态标签改为按宽度截断不再遮挡
-- 发行说明：[docs/release-notes-v1.5.1.md](docs/release-notes-v1.5.1.md)
+- **v1.5.2** · 程序内接入新的矢量 Logo：侧边栏、关于页与窗口/任务栏图标统一使用蓝紫渐变 + 白色 T + AI 星芒的标识；Logo 资源内嵌，无需额外图片文件
+- 发行说明：[docs/release-notes-v1.5.2.md](docs/release-notes-v1.5.2.md)
 - 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
 
 ### 从空白数据开始
@@ -191,6 +191,7 @@ ttlx-studio/
 ├─ bin/ttlx-studio.exe          发行包中的已编译 Rust 前端
 ├─ data/                       运行时数据（空白；除 README 外被忽略）
 ├─ runs/                       运行产物（自动创建并被忽略）
+├─ docs/release-notes-v1.5.2.md
 ├─ docs/release-notes-v1.5.1.md
 ├─ docs/release-notes-v1.5.0.md
 ├─ docs/release-notes-v1.4.0.md

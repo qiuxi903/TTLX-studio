@@ -243,9 +243,16 @@ impl TtlxApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), Sense::hover());
-                    ui.painter().rect_filled(rect, egui::Rounding::same(11.0), ACCENT);
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "T", FontId::new(24.0, FontFamily::Proportional), Color32::WHITE);
+                    if let Some(tex) = &self.logo_tex {
+                        ui.add(
+                            egui::Image::new(egui::load::SizedTexture::new(tex.id(), egui::vec2(40.0, 40.0)))
+                                .fit_to_exact_size(egui::vec2(40.0, 40.0)),
+                        );
+                    } else {
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), Sense::hover());
+                        ui.painter().rect_filled(rect, egui::Rounding::same(11.0), ACCENT);
+                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, "T", FontId::new(24.0, FontFamily::Proportional), Color32::WHITE);
+                    }
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("TTLX Studio").size(18.5).strong().color(TEXT));

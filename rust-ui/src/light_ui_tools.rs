@@ -566,9 +566,16 @@ impl TtlxApp {
             card_frame().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(54.0, 54.0), Sense::hover());
-                    ui.painter().rect_filled(rect, egui::Rounding::same(14.0), ACCENT);
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "T", FontId::new(30.0, FontFamily::Proportional), Color32::WHITE);
+                    if let Some(tex) = &self.logo_tex {
+                        ui.add(
+                            egui::Image::new(egui::load::SizedTexture::new(tex.id(), egui::vec2(54.0, 54.0)))
+                                .fit_to_exact_size(egui::vec2(54.0, 54.0)),
+                        );
+                    } else {
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(54.0, 54.0), Sense::hover());
+                        ui.painter().rect_filled(rect, egui::Rounding::same(14.0), ACCENT);
+                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, "T", FontId::new(30.0, FontFamily::Proportional), Color32::WHITE);
+                    }
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
@@ -644,7 +651,11 @@ impl TtlxApp {
                     });
                 });
                 ui.add_space(8.0);
-                let releases: [(&str, &str, &[&str]); 7] = [
+                let releases: [(&str, &str, &[&str]); 8] = [
+                    ("v1.5.2", "2026-12-30", &[
+                        "程序内接入新的 TTLX Studio 矢量 Logo：侧边栏、关于页与窗口图标统一替换",
+                        "Logo 资源内嵌（256×256 / 640×200 透明 PNG + SVG 源文件），无需额外图片文件",
+                    ]),
                     ("v1.5.1", "2026-12-30", &[
                         "修复窄窗口下题库详情页标签芯片与「编辑 / 删除」按钮重叠",
                         "修复两栏页面长文本被两端对齐拉成异常字间距（新增非两端对齐分栏）",
