@@ -48,7 +48,7 @@ impl TtlxApp {
 
         match self.tool {
             ToolKind::Edge => {
-                ui.columns(2, |cols| {
+                l_columns(ui, 2, |cols| {
                     card_frame().show(&mut cols[0], |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.set_min_height(358.0);
@@ -644,7 +644,12 @@ impl TtlxApp {
                     });
                 });
                 ui.add_space(8.0);
-                let releases: [(&str, &str, &[&str]); 6] = [
+                let releases: [(&str, &str, &[&str]); 7] = [
+                    ("v1.5.1", "2026-12-30", &[
+                        "修复窄窗口下题库详情页标签芯片与「编辑 / 删除」按钮重叠",
+                        "修复两栏页面长文本被两端对齐拉成异常字间距（新增非两端对齐分栏）",
+                        "修正题库工具栏「上一页 / 下一页」顺序；长路径与按钮改为按宽度截断，绝不遮挡",
+                    ]),
                     ("v1.5.0", "2026-12-30", &[
                         "存储从整文件 JSON 升级为 SQLite 单文件 data/ttlx.db：事务写入、索引、分页与搜索",
                         "旧 JSON 自动备份到 data/backup-json-pre-sqlite-<时间> 后迁移，原文件保留为只读备份",

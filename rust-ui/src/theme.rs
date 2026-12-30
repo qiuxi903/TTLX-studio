@@ -208,3 +208,43 @@ pub fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
     ui.painter().rect_stroke(rect, egui::Rounding::same(20.0), Stroke::new(1.0, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 58)));
     ui.painter().galley(rect.min + egui::vec2(9.0, 4.0), galley, color);
 }
+
+/// Like [`egui::Ui::columns`] but with a normal (non-justified) vertical layout.
+///
+/// `Ui::columns` creates each column with `Layout::top_down_justified`, which
+/// makes every wrapped label inside a card stretch its glyph spacing to fill
+/// the line (visible as huge gaps between Chinese characters).  This variant
+/// keeps the same geometry but uses plain left-aligned layout so wrapped text
+/// looks normal.
+pub fn l_columns<R>(ui: &mut egui::Ui, num_columns: usize, add_contents: impl FnOnce(&mut [egui::Ui]) -> R) -> R {
+    let num_columns = num_columns.max(1);
+    let spacing = ui.spacing().item_spacing.x;
+    let total_spacing = spacing * (num_columns as f32 - 1.0);
+    let column_width = ((ui.available_width() - total_spacing) / (num_columns as f32)).max(32.0);
+    let top_left = ui.cursor().min;
+    let bottom = ui.max_rect().bottom();
+    let mut cols: Vec<egui::Ui> = (0..num_columns)
+        .map(|idx| {
+            let pos = top_left + egui::vec2(idx as f32 * (column_width + spacing), 0.0);
+            let rect = egui::Rect::from_min_max(pos, egui::pos2(pos.x + column_width, bottom));
+            ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
+            )
+        })
+        .collect();
+    let ret = add_contents(&mut cols);
+    let mut max_bottom = top_left.y;
+    for col in &cols {
+        max_bottom = max_bottom.max(col.min_rect().bottom());
+    }
+    // Advance the parent cursor once for the whole row. Advancing per column
+    // would move the cursor down repeatedly and leave a gap below the row.
+    let union = egui::Rect::from_min_max(
+        top_left,
+        egui::pos2(top_left.x + ui.available_width().max(column_width), max_bottom),
+    );
+    ui.advance_cursor_after_rect(union);
+    ret
+}

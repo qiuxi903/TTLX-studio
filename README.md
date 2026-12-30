@@ -6,8 +6,8 @@ TTLX Studio 是一个面向 Windows 的练习辅助桌面工具：**Rust（egui 
 
 ## 当前版本
 
-- **v1.5.0** · 存储从整文件 JSON 升级为 **SQLite 单文件 `data\ttlx.db`**（事务、索引、分页搜索）；旧 JSON 自动备份后迁移并保留为只读备份；AI 缓存合并去重；题库页支持编辑、单题删除、全选批量删除与分页搜索；CLI 新增题库删改 / 导出 / 导入与备份恢复
-- 发行说明：[docs/release-notes-v1.5.0.md](docs/release-notes-v1.5.0.md)
+- **v1.5.1** · 修复窄窗口下题库详情 chip 与「编辑 / 删除」按钮重叠、两栏内长文本被拉成异常字间距（新增非两端对齐分栏）、题库翻页按钮顺序；长路径与状态标签改为按宽度截断不再遮挡
+- 发行说明：[docs/release-notes-v1.5.1.md](docs/release-notes-v1.5.1.md)
 - 下载与校验：[GitHub Releases](https://github.com/qiuxi903/TTLX-studio/releases)
 
 ### 从空白数据开始
@@ -191,6 +191,7 @@ ttlx-studio/
 ├─ bin/ttlx-studio.exe          发行包中的已编译 Rust 前端
 ├─ data/                       运行时数据（空白；除 README 外被忽略）
 ├─ runs/                       运行产物（自动创建并被忽略）
+├─ docs/release-notes-v1.5.1.md
 ├─ docs/release-notes-v1.5.0.md
 ├─ docs/release-notes-v1.4.0.md
 ├─ docs/release-notes-v1.3.1.md

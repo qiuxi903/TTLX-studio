@@ -90,13 +90,6 @@ impl TtlxApp {
                     }
                     chip(ui, &format!("已收集 MySQL 题 {}", st.question_count), VIOLET);
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_enabled_ui(!loading && !ai_running, |ui| {
-                        if l_primary_btn(ui, if loading { "读取中…" } else { "▶  一键智能答题" }, ACCENT, 172.0).clicked() {
-                            do_one_click = true;
-                        }
-                    });
-                });
             });
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
@@ -115,6 +108,11 @@ impl TtlxApp {
                 if l_small_btn(ui, "刷新状态", true).clicked() {
                     do_refresh = true;
                 }
+                ui.add_enabled_ui(!loading && !ai_running, |ui| {
+                    if l_primary_btn(ui, if loading { "读取中…" } else { "▶  一键智能答题" }, ACCENT, 172.0).clicked() {
+                        do_one_click = true;
+                    }
+                });
             });
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
@@ -148,10 +146,11 @@ impl TtlxApp {
                     ui.label(RichText::new("正在写入数据库与答题文件…").size(12.0).color(ACCENT_LIGHT));
                 } else if report_running {
                     ui.label(RichText::new("正在生成报告…").size(12.0).color(ACCENT_LIGHT));
-                } else {
-                    ui.label(RichText::new("先进入天天乐学 / WLKS 的 MySQL 做题页，再点「一键智能答题」或「仅扫描」").size(11.6).color(FAINT));
                 }
             });
+            if !(loading || ai_running || ai_applying || verifying || report_running) {
+                ui.label(RichText::new("先进入天天乐学 / WLKS 的 MySQL 做题页，再点「一键智能答题」或「仅扫描」").size(11.6).color(FAINT));
+            }
             if let Some(st) = &status {
                 if !st.mysql.connected {
                     ui.add_space(6.0);
@@ -180,7 +179,7 @@ impl TtlxApp {
         let body_h = (ui.available_height() - 4.0).max(360.0);
         let inner_h = (body_h - 74.0).max(260.0);
 
-        ui.columns(2, |cols| {
+        l_columns(ui, 2, |cols| {
             // ============================ Left: question
             card_frame().show(&mut cols[0], |ui| {
                 ui.set_min_width(ui.available_width());

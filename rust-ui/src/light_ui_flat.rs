@@ -15,29 +15,40 @@ impl TtlxApp {
 
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(format!("{} 道题", stats.total)).size(18.0).strong().color(TEXT));
                 ui.label(RichText::new(format!("单选 {} · MySQL 实操 {} · 含解析 {} · AI 学习 {}", stats.choice, stats.mysql_practical, explained_total, stats.ai_learned)).size(12.4).color(MUTED));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if l_secondary_btn(ui, "重建题库", 88.0).clicked() {
-                        rebuild = true;
-                    }
-                    if l_secondary_btn(ui, "刷新", 60.0).clicked() {
-                        do_reload = true;
-                    }
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.bank_search)
-                            .hint_text("搜索题干、选项、解析或来源…（回车）")
-                            .desired_width(260.0)
-                            .margin(egui::Margin::symmetric(10.0, 7.0)),
-                    );
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        do_search = true;
-                    }
-                });
             });
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            // Search / refresh controls on their own wrapping row so they can
+            // never be squeezed underneath the title or the filter pills.
+            ui.horizontal_wrapped(|ui| {
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.bank_search)
+                        .hint_text("搜索题干、选项、解析或来源…（回车）")
+                        .desired_width(260.0)
+                        .margin(egui::Margin::symmetric(10.0, 7.0)),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    do_search = true;
+                }
+                if l_secondary_btn(ui, "搜索", 60.0).clicked() {
+                    do_search = true;
+                }
+                if !self.bank_search.trim().is_empty() && l_secondary_btn(ui, "清空搜索", 76.0).clicked() {
+                    self.bank_search.clear();
+                    self.bank_page = 1;
+                    do_search = true;
+                }
+                if l_secondary_btn(ui, "刷新", 60.0).clicked() {
+                    do_reload = true;
+                }
+                if l_secondary_btn(ui, "重建题库", 88.0).clicked() {
+                    rebuild = true;
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
                 let filters = [
                     ("all", "全部", stats.total as usize),
                     ("choice", "单选题", stats.choice as usize),
@@ -59,19 +70,7 @@ impl TtlxApp {
                         filter_changed = true;
                     }
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if l_secondary_btn(ui, "搜索", 60.0).clicked() {
-                        do_search = true;
-                    }
-                    if !self.bank_search.trim().is_empty() {
-                        if l_small_btn(ui, "清空搜索", true).clicked() {
-                            self.bank_search.clear();
-                            self.bank_page = 1;
-                            do_search = true;
-                        }
-                    }
-                    ui.label(RichText::new("数据存于 data\\ttlx.db · 修改即时落库").size(11.4).color(FAINT));
-                });
+                ui.label(RichText::new("数据存于 data\\ttlx.db · 修改即时落库").size(11.4).color(FAINT));
             });
         });
         if rebuild {
@@ -116,33 +115,32 @@ impl TtlxApp {
                 if l_checkbox(ui, &mut all_checked, "全选本页") {
                     do_check_all = all_checked;
                 }
-                ui.add_space(6.0);
                 ui.label(RichText::new(format!("已选 {} 道", checked_n)).size(12.4).color(if checked_n > 0 { ACCENT_LIGHT } else { MUTED }));
-                ui.add_space(4.0);
                 if checked_n > 0 && l_small_btn(ui, "清空选择", true).clicked() {
                     do_clear_checked = true;
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.bank_confirm_bulk {
-                        if l_danger_btn(ui, &format!("确认删除 {} 道", checked_n), 132.0).clicked() {
-                            do_delete_checked = true;
-                        }
-                        if l_secondary_btn(ui, "取消", 60.0).clicked() {
-                            do_cancel_bulk = true;
-                        }
-                    } else if l_small_btn(ui, "删除所选", checked_n > 0 && !self.bank_saving).clicked() {
-                        do_confirm_bulk = true;
+                if self.bank_confirm_bulk {
+                    if l_danger_btn(ui, &format!("确认删除 {} 道", checked_n), 132.0).clicked() {
+                        do_delete_checked = true;
                     }
-                    if l_small_btn(ui, "上一页", page > 1).clicked() {
-                        page_delta = -1;
+                    if l_secondary_btn(ui, "取消", 60.0).clicked() {
+                        do_cancel_bulk = true;
                     }
-                    ui.label(RichText::new(format!("第 {} / {} 页", page, pages)).size(12.2).color(MUTED));
-                    if l_small_btn(ui, "下一页", page < pages).clicked() {
-                        page_delta = 1;
-                    }
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(format!("筛选结果 {} 道 · 本页 {} 道", filtered, self.questions.len())).size(11.6).color(FAINT));
-                });
+                } else if l_small_btn(ui, "删除所选", checked_n > 0 && !self.bank_saving).clicked() {
+                    do_confirm_bulk = true;
+                }
+            });
+            ui.add_space(6.0);
+            // Pagination in plain left-to-right order: 上一页 / 第 x / y 页 / 下一页.
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("筛选结果 {} 道 · 本页 {} 道", filtered, self.questions.len())).size(11.6).color(FAINT));
+                if l_small_btn(ui, "上一页", page > 1).clicked() {
+                    page_delta = -1;
+                }
+                ui.label(RichText::new(format!("第 {} / {} 页", page, pages)).size(12.2).color(MUTED));
+                if l_small_btn(ui, "下一页", page < pages).clicked() {
+                    page_delta = 1;
+                }
             });
         });
         if do_check_all {
@@ -180,7 +178,7 @@ impl TtlxApp {
         let mut do_confirm_one: Option<String> = None;
         let mut do_cancel_one = false;
 
-        ui.columns(2, |cols| {
+        l_columns(ui, 2, |cols| {
             card_frame().show(&mut cols[0], |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.set_min_height(inner_h);
@@ -230,7 +228,9 @@ impl TtlxApp {
                     }
                     Some(q) => {
                         egui::ScrollArea::vertical().id_source("flat_detail_light").auto_shrink([false, false]).max_height(inner_h - 30.0).show(ui, |ui| {
-                            // ---- header + actions
+                            // ---- header: chips wrap on their own row; action
+                            // buttons live on a separate row so they can never
+                            // overlap the chips when the pane is narrow.
                             ui.horizontal_wrapped(|ui| {
                                 if q.kind == "mysql_practical" {
                                     chip(ui, "MySQL 实操", VIOLET);
@@ -251,25 +251,25 @@ impl TtlxApp {
                                         chip(ui, &format!("{} 个来源", q.sources.len()), MUTED);
                                     }
                                 }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if self.bank_confirm_delete.as_deref() == Some(q.id.as_str()) {
-                                        if l_danger_btn(ui, "确认删除", 84.0).clicked() {
-                                            do_delete_one = Some(q.id.clone());
-                                        }
-                                        if l_secondary_btn(ui, "取消", 56.0).clicked() {
-                                            do_cancel_one = true;
-                                        }
-                                    } else {
-                                        if l_small_btn(ui, "删除", !self.bank_saving).clicked() {
-                                            do_confirm_one = Some(q.id.clone());
-                                        }
-                                        if !self.bank_editing {
-                                            if l_secondary_btn(ui, "编辑", 64.0).clicked() {
-                                                do_begin_edit = true;
-                                            }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                if self.bank_confirm_delete.as_deref() == Some(q.id.as_str()) {
+                                    if l_danger_btn(ui, "确认删除", 84.0).clicked() {
+                                        do_delete_one = Some(q.id.clone());
+                                    }
+                                    if l_secondary_btn(ui, "取消", 56.0).clicked() {
+                                        do_cancel_one = true;
+                                    }
+                                } else {
+                                    if l_small_btn(ui, "删除", !self.bank_saving).clicked() {
+                                        do_confirm_one = Some(q.id.clone());
+                                    }
+                                    if !self.bank_editing {
+                                        if l_secondary_btn(ui, "编辑", 64.0).clicked() {
+                                            do_begin_edit = true;
                                         }
                                     }
-                                });
+                                }
                             });
                             if self.bank_confirm_delete.as_deref() == Some(q.id.as_str()) {
                                 ui.add_space(4.0);
@@ -337,7 +337,8 @@ impl TtlxApp {
                                     ui.label(RichText::new(&q.title).size(15.5).strong().color(TEXT));
                                     ui.add_space(4.0);
                                     if !q.answer_folder.is_empty() {
-                                        ui.label(RichText::new(format!("答题文件夹：{}", q.answer_folder)).size(11.6).color(FAINT));
+                                        ui.label(RichText::new("答题文件夹：").size(11.4).color(FAINT));
+                                        ui.add(egui::Label::new(RichText::new(&q.answer_folder).size(11.2).color(FAINT)).wrap());
                                     }
                                     ui.add_space(8.0);
                                     for t in &q.tasks {

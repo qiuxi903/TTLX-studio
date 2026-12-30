@@ -10,7 +10,7 @@ impl TtlxApp {
         // ---- Controls
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("解题模式").size(12.6).color(MUTED));
                 egui::ComboBox::from_id_source("smart_mode_light")
                     .selected_text(RichText::new(mode_label(&self.mode)).color(TEXT))
@@ -25,19 +25,17 @@ impl TtlxApp {
                 ui.add(egui::DragValue::new(&mut self.total).range(1..=200).speed(1));
                 ui.add_space(10.0);
                 l_checkbox(ui, &mut self.auto_answer, "解完自动写入客户端");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.running {
-                        if l_danger_btn(ui, "■  取消任务", 124.0).clicked() {
-                            do_cancel = true;
-                        }
-                    } else {
-                        ui.add_enabled_ui(!guard_active, |ui| {
-                            if l_primary_btn(ui, "▶  一键智能答题", ACCENT, 186.0).clicked() {
-                                do_run = true;
-                            }
-                        });
+                if self.running {
+                    if l_danger_btn(ui, "■  取消任务", 124.0).clicked() {
+                        do_cancel = true;
                     }
-                });
+                } else {
+                    ui.add_enabled_ui(!guard_active, |ui| {
+                        if l_primary_btn(ui, "▶  一键智能答题", ACCENT, 186.0).clicked() {
+                            do_run = true;
+                        }
+                    });
+                }
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -105,7 +103,7 @@ impl TtlxApp {
         let results_h = (avail_h - 242.0).max(220.0);
         let mut select_row: Option<i64> = None;
 
-        ui.columns(2, |cols| {
+        l_columns(ui, 2, |cols| {
             card_frame().show(&mut cols[0], |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.set_min_height(results_h);
@@ -335,7 +333,7 @@ impl TtlxApp {
         let paper = bank.papers.get(self.bank_paper).cloned().unwrap_or_default();
         let question = if searching { None } else { paper.questions.get(self.bank_q).cloned() };
 
-        ui.columns(3, |cols| {
+        l_columns(ui, 3, |cols| {
             card_frame().show(&mut cols[0], |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.set_min_height(inner_h);

@@ -111,10 +111,40 @@ fn l_checkbox(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> bool {
 fn l_info_row(ui: &mut egui::Ui, label: &str, value: &str, value_color: Color32) {
     // Painter-based two-column row: guarantees the value column starts at the
     // exact same x for every row and both cells are vertically centred.
+    // The value is truncated by measured width, so a long path can never paint
+    // into a neighbouring card or button.
+    const LABEL_W: f32 = 104.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::hover());
     let left = rect.left_center();
-    ui.painter().text(left, Align2::LEFT_CENTER, label, FontId::new(12.6_f32, FontFamily::Proportional), MUTED);
-    ui.painter().text(left + egui::vec2(92.0, 0.0), Align2::LEFT_CENTER, truncate_chars(value, 72), FontId::new(12.8_f32, FontFamily::Proportional), value_color);
+    let label_text = fit_text_width(ui, label, 12.6, LABEL_W - 6.0);
+    ui.painter().text(left, Align2::LEFT_CENTER, label_text, FontId::new(12.6_f32, FontFamily::Proportional), MUTED);
+    let max_value_w = (rect.width() - LABEL_W - 6.0).max(24.0);
+    let fitted = fit_text_width(ui, value, 12.8, max_value_w);
+    ui.painter().text(left + egui::vec2(LABEL_W, 0.0), Align2::LEFT_CENTER, fitted, FontId::new(12.8_f32, FontFamily::Proportional), value_color);
+}
+
+/// Truncate `text` (adding an ellipsis) so its measured width fits `max_width`.
+fn fit_text_width(ui: &egui::Ui, text: &str, size: f32, max_width: f32) -> String {
+    let font = FontId::new(size, FontFamily::Proportional);
+    let full = ui.fonts(|fonts| fonts.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE));
+    if full.size().x <= max_width {
+        return text.to_string();
+    }
+    let ellipsis = "…";
+    let mut out = String::new();
+    for ch in text.chars() {
+        let candidate = format!("{out}{ch}{ellipsis}");
+        let galley = ui.fonts(|fonts| fonts.layout_no_wrap(candidate.clone(), font.clone(), Color32::WHITE));
+        if galley.size().x > max_width {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() {
+        ellipsis.to_string()
+    } else {
+        format!("{out}{ellipsis}")
+    }
 }
 
 fn l_stat_card(ui: &mut egui::Ui, label: &str, value: &str, sub: &str, color: Color32) {
@@ -298,24 +328,30 @@ impl TtlxApp {
             Tab::Settings => ("设置", "AI 模型、客户端参数与默认解题策略"),
             Tab::About => ("关于", "版本信息、运行环境与更新记录"),
         };
+        // Title/subtitle and the status chips live on separate rows.  Putting
+        // the chips in a right_to_left child inside the title row made them
+        // spill left over the subtitle when the window got narrow.
+        ui.vertical(|ui| {
+            ui.label(RichText::new(title).size(24.0).strong().color(TEXT));
+            ui.add_space(1.0);
+            ui.label(RichText::new(subtitle).size(12.6).color(MUTED));
+        });
+        ui.add_space(6.0);
+        // The wrapping horizontal row gives the RTL group exactly one line of
+        // height, so the chips stay pinned above the page body on the right.
         ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new(title).size(24.0).strong().color(TEXT));
-                ui.add_space(1.0);
-                ui.label(RichText::new(subtitle).size(12.6).color(MUTED));
-            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let connected = self.connected;
                 let ai_ready = self.status.as_ref().map(|s| s.ai.ready).unwrap_or(false);
                 let ttlx_running = self.client_flags.ttlx_running;
                 let wlks_running = self.client_flags.wlks_running;
-                chip(ui, if connected { "● Agent 在线" } else { "● Agent 离线" }, if connected { GREEN } else { RED });
-                chip(ui, if ai_ready { "● AI 已配置" } else { "● AI 未配置" }, if ai_ready { CYAN } else { AMBER });
-                chip(ui, if ttlx_running { "● 天天乐学 运行中" } else { "● 天天乐学 未运行" }, if ttlx_running { GREEN } else { MUTED });
-                chip(ui, if wlks_running { "● WLKS 运行中" } else { "● WLKS 未运行" }, if wlks_running { GREEN } else { MUTED });
                 if self.guard.active {
                     chip(ui, "● Edge 保护中", AMBER);
                 }
+                chip(ui, if wlks_running { "● WLKS 运行中" } else { "● WLKS 未运行" }, if wlks_running { GREEN } else { MUTED });
+                chip(ui, if ttlx_running { "● 天天乐学 运行中" } else { "● 天天乐学 未运行" }, if ttlx_running { GREEN } else { MUTED });
+                chip(ui, if ai_ready { "● AI 已配置" } else { "● AI 未配置" }, if ai_ready { CYAN } else { AMBER });
+                chip(ui, if connected { "● Agent 在线" } else { "● Agent 离线" }, if connected { GREEN } else { RED });
             });
         });
     }
@@ -381,7 +417,7 @@ impl TtlxApp {
             });
         ui.add_space(16.0);
 
-        ui.columns(4, |cols| {
+        l_columns(ui, 4, |cols| {
             l_stat_card(&mut cols[0], "题库题目", &bank_stats.questions.to_string(), &format!("{} 道去重题干", bank_stats.unique_stems), ACCENT);
             l_stat_card(&mut cols[1], "可检索试卷", &bank_stats.question_papers.to_string(), &format!("另有 {} 份答案存档", bank_stats.papers.saturating_sub(bank_stats.question_papers)), VIOLET);
             l_stat_card(&mut cols[2], "含解析题目", &bank_stats.explained.to_string(), "解析 + 速记口诀", GREEN);
@@ -389,7 +425,7 @@ impl TtlxApp {
         });
         ui.add_space(16.0);
 
-        ui.columns(2, |cols| {
+        l_columns(ui, 2, |cols| {
             l_card(20.0).show(&mut cols[0], |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.set_min_height(190.0);
@@ -477,7 +513,7 @@ impl TtlxApp {
                         ui.painter().circle_filled(dot.center(), 4.0, color);
                         ui.label(RichText::new(&run.run_id).size(12.8).strong().color(TEXT));
                         chip(ui, run_status_text(&run.status), color);
-                        ui.label(RichText::new(truncate_chars(if run.message.is_empty() { &run.created_at } else { &run.message }, 44)).size(12.0).color(MUTED));
+                        ui.label(RichText::new(truncate_chars(if run.message.is_empty() { &run.created_at } else { &run.message }, 26)).size(12.0).color(MUTED));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if run.has_report && l_secondary_btn(ui, "打开报告", 78.0).clicked() {
                                 let path = self.root.join("runs").join(&run.run_id).join("report.md");
